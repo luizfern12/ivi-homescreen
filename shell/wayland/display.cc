@@ -375,6 +375,10 @@ void Display::HandleGlobal(wl::CRegistry& reg,
   // zwp_input_timestamps_manager_v1 by the input-timestamps provider (which
   // subscribes any devices the seat has already announced). Short-circuit ||:
   // each global is offered to at most one owner.
+  else if (std::string_view(interface).rfind("zwlr_foreign_toplevel", 0) == 0) {
+    ihs::log::info("[ForeignToplevel] global iface={} name={} v={}", interface, name, version);
+    if (d->foreign_toplevel_.TryBindGlobal(registry, name, interface, version)) {}
+  }
   else if (d->m_vsync.TryBindGlobal(registry, name, interface, version) ||
            d->input_timestamps_.TryBindGlobal(registry, name, interface,
                                               version) ||

@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include "logging/logging.h"
 #include <string_view>
 #include <vector>
 #include <wayland-client.h>
@@ -69,7 +70,10 @@ class ForeignToplevelClient {
     bool pending_min=false,pending_max=false,pending_act=false,pending_fs=false;
     bool have_state=false, have_done=false, closed=false;
     void OnTitle(const char* t) override { title = t ? t : ""; }
-    void OnAppId(const char* id) override { app_id = id ? id : ""; }
+    void OnAppId(const char* id) override {
+      app_id = id ? id : "";
+      ihs::log::info("[ForeignToplevel] app_id='{}' handle={}", app_id, fmt::ptr(this));
+    }
     void OnState(wl_array* state) override;
     void OnDone() override;
     void OnClosed() override;

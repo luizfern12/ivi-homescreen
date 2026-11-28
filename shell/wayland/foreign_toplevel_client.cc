@@ -29,7 +29,7 @@ bool ForeignToplevelClient::TryBindGlobal(wl_registry* registry, uint32_t name,
   if (!raw) { ihs::log::warn("[ForeignToplevel] manager bind failed"); return true; }
   manager_.Get()->owner = this; manager_.Get()->_SetProxy(raw);
   { std::lock_guard<std::mutex> l(mu_); synced_ = false; }
-  ihs::log::debug("[ForeignToplevel] bound zwlr_foreign_toplevel_manager_v1 v{}", bind_ver);
+  ihs::log::info("[ForeignToplevel] bound manager v{} name={} app_id='{}'", bind_ver, name, app_id_);
   return true;
 }
 
@@ -82,10 +82,13 @@ void ForeignToplevelClient::OnToplevel(wl_proxy* toplevel) {
   if (!toplevel) return;
   auto h = std::make_unique<Handle>(); h->owner = this;
   auto& slot = handles_[toplevel]; slot = std::move(h); slot->_SetProxy(toplevel);
-  ihs::log::debug("[ForeignToplevel] handle created {}", reinterpret_cast<void*>(toplevel));
+  ihs::log::info("[ForeignToplevel] handle created proxy={}", reinterpret_cast<void*>(toplevel));
 }
 
-void ForeignToplevelClient::OnFinished() { ihs::log::debug("[ForeignToplevel] manager finished"); Reset(); }
+void ForeignToplevelClient::OnFinished() { ihs::log::warn("[ForeignToplevel] manager finished"); Reset(); }
 
-void ForeignToplevelClient::MarkSynced() { std::lock_guard<std::mutex> l(mu_); synced_ = true; }
+void ForeignToplevelClient::MarkSynced() {
+  std::lock_guard<std::mutex> l(mu_); synced_ = true;
+  ihs::log::info("[ForeignToplevel] synced handles={}", handles_.size());
+}
 }  // namespace ivi
