@@ -17,6 +17,7 @@
 #include <chrono>
 #include <filesystem>
 #include "engine_switches.h"
+#include "diag/hide_probe.h"
 #include "libflutter_engine.h"
 #include "logging/logging.h"
 
@@ -562,18 +563,28 @@ void FlutterView::Show() {
   // true no-op means a caller may use show() defensively without causing an
   // extra frame mid-run.
   if (!IsAppHidden()) {
-    ihs::log::debug("[FlutterView] view {}: show while not app-hidden; no-op",
-                    m_index);
+    if (ivi::diag::ProbeCountingEnabled()) {
+      ihs::log::info(
+          "[HideProbe] view {}: Show() no-op, not app-hidden (parked={})",
+          m_index, IsSuspended());
+    } else {
+      ihs::log::debug("[FlutterView] view {}: show while not app-hidden; no-op",
+                      m_index);
+    }
     return;
+  }
+  if (ivi::diag::ProbeCountingEnabled()) {
+    ihs::log::info("[HideProbe] view {}: Show() entry, reasons={:#x}", m_index,
+                   m_suspend_reasons.Value());
   }
 
   SetReason(ivi::SuspendReasons::kAppHidden, false);
 
   if (IsSuspended()) {
-    ihs::log::debug(
-        "[FlutterView] view {}: app-hidden cleared, still parked for another "
-        "reason",
-        m_index);
+    ihs::log::info(
+        "[HideProbe] view {}: Show() app-hidden cleared but still parked, "
+        "reasons={:#x}",
+        m_index, m_suspend_reasons.Value());
     return;
   }
 
@@ -582,11 +593,29 @@ void FlutterView::Show() {
   // whatever the last frame left in its surface. ScheduleFrame is
   // platform-thread-only, and this method is too, but posting keeps it safe
   // for any future caller and costs one strand hop.
+  if (ivi::diag::ProbeCountingEnabled()) {
+    ihs::log::info(
+        "[HideProbe] view {}: Show() posting FlutterEngineScheduleFrame",
+        m_index);
+  }
   if (!PostToPlatformThread([this] {
+        if (ivi::diag::ProbeCountingEnabled()) {
+          ihs::log::info(
+              "[HideProbe] view {}: ScheduleFrame task running on strand",
+              m_index);
+        }
         if (m_state != nullptr && m_state->engine_state != nullptr &&
             m_state->engine_state->flutter_engine != nullptr) {
           LibFlutterEngine->ScheduleFrame(
               m_state->engine_state->flutter_engine);
+          if (ivi::diag::ProbeCountingEnabled()) {
+            ihs::log::info(
+                "[HideProbe] view {}: FlutterEngineScheduleFrame returned",
+                m_index);
+          }
+        } else if (ivi::diag::ProbeCountingEnabled()) {
+          ihs::log::warn(
+              "[HideProbe] view {}: ScheduleFrame task: no engine", m_index);
         }
       })) {
     ihs::log::warn(
@@ -828,8 +857,7 @@ bool FlutterView::Initialize() {
   }
 
 #if BUILD_BACKEND_DRM_KMS_EGL
-  // this one engine drives additional outputs on the same DRM card.
-  // Each was set up as a compositor bound to view id 1..N in the backend; now
+  // this one engine drives additional outputs on the same DRM card.  // Each was set up as a compositor bound to view id 1..N in the backend; now
   // that the engine is running, attach those views so Flutter builds and
   // presents them. The backend's present_view_callback routes each view to its
   // compositor/CRTC.
@@ -844,6 +872,12 @@ bool FlutterView::Initialize() {
     }
   }
 #endif
+
+  // DIAGNOSTICS ONLY (drop this commit): the env-driven hide/show probe.
+  if (m_flutter_engine) {
+    ivi::diag::StartHideProbeIfEnabled(
+        this, m_flutter_engine->GetPlatformTaskRunner());
+  }
 
   IHS_DEBUG("({}) Engine running...", m_index);
   return true;

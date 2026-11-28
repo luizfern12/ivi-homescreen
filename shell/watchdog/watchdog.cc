@@ -129,9 +129,24 @@ Watchdog::Watchdog(const std::string* config_path) {
     loadConfig(*config_path);
   }
 
+  // DIAGNOSTICS ONLY: allow a positive-control timeout override for hide
+  // testing without editing config files. Drop with the diag commit if not
+  // wanted long-term.
+  if (const char* raw = std::getenv("IVI_WATCHDOG_TIMEOUT_MS")) {
+    char* end = nullptr;
+    const unsigned long long val = std::strtoull(raw, &end, 10);
+    if (end != raw && *end == '\0' && val > 0) {
+      intervalMs_ = static_cast<uint64_t>(val);
+      systemdIntervalActive_ = false;
+      ihs::log::warn(
+          "Watchdog: timeout overridden by IVI_WATCHDOG_TIMEOUT_MS={} ms",
+          intervalMs_);
+    }
+  }
+
 #if BUILD_SYSTEMD_WATCHDOG
   uint64_t interval;
-  if (sd_watchdog_enabled(0, &interval) > 0) {
+  if (sd_watchdog_enabled(0, &interval) > 0 && !std::getenv("IVI_WATCHDOG_TIMEOUT_MS")) {
     intervalMs_ = interval / 1000;
     systemdIntervalActive_ = true;
     sd_notify(0, "READY=1");
@@ -140,6 +155,11 @@ Watchdog::Watchdog(const std::string* config_path) {
 #endif
   running_.store(true);
   watchdogThread_ = std::thread(&Watchdog::watchdogService, this);
+  ihs::log::info(
+      "Watchdog: armed={} timeout_ms={} systemd_interval={} sources(main={},"
+      "render={})",
+      running_.load(), intervalMs_, systemdIntervalActive_,
+      WATCHDOG_SOURCE_MAIN_THREAD, WATCHDOG_SOURCE_RENDER_THREAD);
 }
 
 Watchdog::~Watchdog() {

@@ -27,6 +27,7 @@
 
 #include "asio/post.hpp"
 
+#include "diag/hide_probe.h"
 #include "libflutter_engine.h"
 #include "logging/logging.h"
 #include "profiling/motion_to_photon.h"
@@ -320,6 +321,10 @@ void WaylandVsyncProvider::OnPresented(const uint64_t present_ns,
                                        const uint64_t msc,
                                        const uint32_t flags,
                                        WpFeedbackHandler* fb) {
+  if (diag::ProbeCountingEnabled()) {
+    // DIAGNOSTICS ONLY (drop this commit): a real scanout happened.
+    diag::ProbeCounters().presents.fetch_add(1, std::memory_order_relaxed);
+  }
   if (refresh_ns > 0 && refresh_ns <= kMaxPlausibleRefreshNs) {
     last_refresh_ns_.store(refresh_ns, std::memory_order_release);
   }

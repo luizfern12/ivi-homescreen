@@ -27,6 +27,7 @@
 #include "asio/post.hpp"
 #include "asio/steady_timer.hpp"
 
+#include "diag/hide_probe.h"
 #include "libflutter_engine.h"
 #include "task_runner.h"
 
@@ -392,6 +393,10 @@ void IVsyncProvider::PostOnVsync(FLUTTER_API_SYMBOL(FlutterEngine) engine,
   // hand Flutter the baton — a source's presentation feedback reads it back to
   // attribute inputs to the frame that consumed them (motion-to-photon).
   last_frame_start_ns_.store(start_ns, std::memory_order_release);
+  if (diag::ProbeCountingEnabled()) {
+    // DIAGNOSTICS ONLY (drop this commit): one frame started.
+    diag::ProbeCounters().batons.fetch_add(1, std::memory_order_relaxed);
+  }
   asio::post(*runner->GetStrandContext(),
              [engine, baton, start_ns, target_ns]() {
                LibFlutterEngine->OnVsync(engine, baton, start_ns, target_ns);

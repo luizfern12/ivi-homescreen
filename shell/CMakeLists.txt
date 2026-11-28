@@ -52,6 +52,8 @@ add_executable(${PROJECT_NAME}
         watchdog/watchdog.cc
         watchdog/stats.cc
         task_runner.cc
+        # DIAGNOSTICS ONLY (drop this commit): env-driven hide/show probe.
+        diag/hide_probe.cc
 )
 
 if (BUILD_ACCESSIBILITY)

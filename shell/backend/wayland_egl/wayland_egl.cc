@@ -29,6 +29,7 @@
 #include <string_view>
 
 #include "../gl_process_resolver.h"
+#include "diag/hide_probe.h"
 #include "egl.h"
 #include "engine.h"
 #include "logging.h"
@@ -421,6 +422,10 @@ FlutterRendererConfig WaylandEglBackend::GetRenderConfig() {
     }
     if (profile_enabled) {
       b->RecordSwapDuration(LibFlutterEngine->GetCurrentTime() - t0);
+    }
+    if (result && ivi::diag::ProbeCountingEnabled()) {
+      // DIAGNOSTICS ONLY (drop this commit): a swap means a commit attempt.
+      ivi::diag::ProbeCounters().swaps.fetch_add(1, std::memory_order_relaxed);
     }
     return result;
   };
