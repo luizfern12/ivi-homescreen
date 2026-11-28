@@ -36,9 +36,14 @@ namespace ivi {
 namespace diag {
 
 struct HideProbeCounters {
-  std::atomic<uint64_t> swaps{0};     // eglSwapBuffers calls (a commit attempt)
-  std::atomic<uint64_t> presents{0};  // wp_presentation presented events
-  std::atomic<uint64_t> batons{0};    // vsync batons handed to Flutter
+  std::atomic<uint64_t> swaps{0};        // eglSwapBuffers/present commits
+  std::atomic<uint64_t> presents{0};     // wp_presentation presented events
+  std::atomic<uint64_t> batons{0};       // vsync batons handed to Flutter
+  std::atomic<uint64_t> gate_skipped{0}; // presents skipped by Step 2 gate
+  std::atomic<uint64_t> gate_close{0};   // gate close attempts
+  std::atomic<uint64_t> gate_timeout{0}; // gate close timeouts
+  std::atomic<uint64_t> gate_wait_ms{0}; // total gate close wait ms
+  std::atomic<uint64_t> gate_exec_at_close{0}; // executing at close (sum)
 };
 
 inline HideProbeCounters& ProbeCounters() {

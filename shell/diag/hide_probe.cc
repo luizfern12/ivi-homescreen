@@ -93,8 +93,22 @@ void DiagTick(const std::shared_ptr<asio::steady_timer>& timer,
       ProbeCounters().presents.exchange(0, std::memory_order_relaxed);
   const uint64_t batons =
       ProbeCounters().batons.exchange(0, std::memory_order_relaxed);
-  ihs::log::info("[HideProbe] diag now_ms={} swaps={} presents={} batons={}",
-                 NowMs(), swaps, presents, batons);
+  const uint64_t gate_skipped =
+      ProbeCounters().gate_skipped.exchange(0, std::memory_order_relaxed);
+  const uint64_t gate_close =
+      ProbeCounters().gate_close.exchange(0, std::memory_order_relaxed);
+  const uint64_t gate_timeout =
+      ProbeCounters().gate_timeout.exchange(0, std::memory_order_relaxed);
+  const uint64_t gate_wait_ms =
+      ProbeCounters().gate_wait_ms.exchange(0, std::memory_order_relaxed);
+  const uint64_t gate_exec =
+      ProbeCounters().gate_exec_at_close.exchange(0, std::memory_order_relaxed);
+  ihs::log::info(
+      "[HideProbe] diag now_ms={} swaps={} presents={} batons={} "
+      "gate_skipped={} gate_close={} gate_timeout={} gate_wait_ms={} "
+      "gate_exec_at_close={}",
+      NowMs(), swaps, presents, batons, gate_skipped, gate_close, gate_timeout,
+      gate_wait_ms, gate_exec);
 
   timer->expires_after(std::chrono::milliseconds(interval_ms));
   timer->async_wait([timer, interval_ms](const asio::error_code& ec) {
@@ -119,10 +133,11 @@ void StartHideProbeIfEnabled(FlutterView* view, TaskRunner* runner) {
   const int at_ms = EnvInt("SIGG_HIDE_AT_MS", 2000);
   const int hold_ms = EnvInt("SIGG_HIDE_HOLD_MS", 3000);
   const bool show_on_signal = EnvIsOne("SIGG_HIDE_SHOW_ON_SIGNAL");
+  const int stress_n = EnvInt("SIGG_HIDE_STRESS", 0);
   ihs::log::info(
       "[HideProbe] armed: hide at {} ms, show after {} ms hold, "
-      "show_on_signal={}",
-      at_ms, hold_ms, show_on_signal);
+      "show_on_signal={} stress={}",
+      at_ms, hold_ms, show_on_signal, stress_n);
 
   // shared_ptr<TaskRunner> is not owned here (the engine owns it); this is a
   // diag-only capture of a raw pointer, kept so the handler can hop to the
@@ -151,39 +166,96 @@ void StartHideProbeIfEnabled(FlutterView* view, TaskRunner* runner) {
                    static_cast<int>(getpid()));
   }
 
-  hide_timer->expires_after(std::chrono::milliseconds(at_ms));
-  hide_timer->async_wait([view, runner_sp, hide_timer, hold_ms,
-                          show_on_signal](const asio::error_code& ec) {
-    if (ec) {
-      ihs::log::info("[HideProbe] hide timer ended ec={}", ec.message());
-      return;
-    }
-    // Hide()/Show() must run on the platform thread, like the channel.
-    asio::post(*runner_sp->GetStrandContext(),
-               [view, runner_sp, hide_timer, hold_ms, show_on_signal]() {
-                 LogHideOutcome(view, view->Hide());
-                 if (show_on_signal) {
-                   ihs::log::info(
-                       "[HideProbe] hidden; waiting for SIGUSR1 to show");
-                   return;
-                 }
-                 hide_timer->expires_after(std::chrono::milliseconds(hold_ms));
-                 // Keep hide_timer alive in the show callback: without this,
-                 // the hide callback's closure (the only owner) is destroyed
-                 // after scheduling the wait, destroying the timer and
-                 // cancelling the pending show.
-                 hide_timer->async_wait(
-                     [view, runner_sp, hide_timer](const asio::error_code& ec2) {
-                       (void)hide_timer;
-                       if (ec2) {
-                         ihs::log::info("[HideProbe] show timer ended ec={}",
-                                        ec2.message());
-                         return;
-                       }
-                       DoShow(runner_sp, view, "timer");
-                     });
-               });
-  });
+  if (stress_n > 0) {
+    // DIAGNOSTICS ONLY: SIGG_HIDE_STRESS=N runs N hide/show cycles with random
+    // 0..500ms gaps. Logs per cycle hide-ok/executing-at-close/close-wait-ms and
+    // "cycle k done". Keeps probe behavior for other envs unchanged.
+    auto stress_state = std::make_shared<std::pair<int, uint32_t>>(0, 0u);
+    auto rng = std::make_shared<uint32_t>(12345u);
+    std::function<void()> run_cycle;
+    run_cycle = [view, runner_sp, hide_timer, stress_n, stress_state, rng, run_cycle]() mutable {
+      const int k = ++stress_state->first;
+      if (k > stress_n) {
+        ihs::log::info("[HideProbe] stress complete cycles={}", stress_n);
+        return;
+      }
+      asio::post(*runner_sp->GetStrandContext(), [view, runner_sp, hide_timer, stress_n, stress_state, rng, run_cycle, k]() mutable {
+        auto* backend = view->GetBackend();
+        const auto gate_before = backend ? backend->GetPresentGate().Active() : 0u;
+        const bool hide_ok = view->Hide();
+        const auto gate_after = backend ? backend->GetPresentGate().Active() : 0u;
+        (void)gate_after;
+        const uint64_t wait_ms = ProbeCounters().gate_wait_ms.load(std::memory_order_relaxed);
+        const uint64_t exec = ProbeCounters().gate_exec_at_close.load(std::memory_order_relaxed);
+        ihs::log::info(
+            "[HideProbe] cycle {} hide-ok={} executing-at-close={} close-wait-ms={} active_before={}",
+            k, hide_ok, exec, wait_ms, gate_before);
+        // Small random hold 0..500ms before show, then 0..500ms before next cycle.
+        *rng = (*rng * 1664525u + 1013904223u);
+        const int hold = static_cast<int>(*rng % 501u);
+        hide_timer->expires_after(std::chrono::milliseconds(hold));
+        hide_timer->async_wait([view, runner_sp, hide_timer, stress_n, stress_state, rng, run_cycle, k](const asio::error_code& ec2) mutable {
+          if (ec2) {
+            ihs::log::info("[HideProbe] stress show timer ended ec={}", ec2.message());
+            return;
+          }
+          asio::post(*runner_sp->GetStrandContext(), [view, runner_sp, hide_timer, stress_n, stress_state, rng, run_cycle, k]() mutable {
+            view->Show();
+            ihs::log::info("[HideProbe] cycle {} done", k);
+            *rng = (*rng * 1664525u + 1013904223u);
+            const int gap = static_cast<int>(*rng % 501u);
+            hide_timer->expires_after(std::chrono::milliseconds(gap));
+            hide_timer->async_wait([run_cycle](const asio::error_code& ec3) mutable {
+              if (!ec3) {
+                run_cycle();
+              }
+            });
+          });
+        });
+      });
+    };
+
+    hide_timer->expires_after(std::chrono::milliseconds(at_ms));
+    hide_timer->async_wait([run_cycle](const asio::error_code& ec) mutable {
+      if (!ec) {
+        run_cycle();
+      }
+    });
+  } else {
+    hide_timer->expires_after(std::chrono::milliseconds(at_ms));
+    hide_timer->async_wait([view, runner_sp, hide_timer, hold_ms,
+                            show_on_signal](const asio::error_code& ec) {
+      if (ec) {
+        ihs::log::info("[HideProbe] hide timer ended ec={}", ec.message());
+        return;
+      }
+      // Hide()/Show() must run on the platform thread, like the channel.
+      asio::post(*runner_sp->GetStrandContext(),
+                 [view, runner_sp, hide_timer, hold_ms, show_on_signal]() {
+                   LogHideOutcome(view, view->Hide());
+                   if (show_on_signal) {
+                     ihs::log::info(
+                         "[HideProbe] hidden; waiting for SIGUSR1 to show");
+                     return;
+                   }
+                   hide_timer->expires_after(std::chrono::milliseconds(hold_ms));
+                   // Keep hide_timer alive in the show callback: without this,
+                   // the hide callback's closure (the only owner) is destroyed
+                   // after scheduling the wait, destroying the timer and
+                   // cancelling the pending show.
+                   hide_timer->async_wait(
+                       [view, runner_sp, hide_timer](const asio::error_code& ec2) {
+                         (void)hide_timer;
+                         if (ec2) {
+                           ihs::log::info("[HideProbe] show timer ended ec={}",
+                                          ec2.message());
+                           return;
+                         }
+                         DoShow(runner_sp, view, "timer");
+                       });
+                 });
+    });
+  }
 
   if (EnvIsOne("IVI_HIDE_DIAG")) {
     const int diag_ms = EnvInt("IVI_HIDE_DIAG_INTERVAL_MS", 1000);

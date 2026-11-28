@@ -377,6 +377,10 @@ FlutterRendererConfig WaylandEglBackend::GetRenderConfig() {
     backend::PresentGate::ScopedPresent gate(b->GetPresentGate());
     if (!gate.entered()) {
       b->presentation_->Discard();
+      if (ivi::diag::ProbeCountingEnabled()) {
+        ivi::diag::ProbeCounters().gate_skipped.fetch_add(
+            1, std::memory_order_relaxed);
+      }
       return true;
     }
 
@@ -1172,6 +1176,10 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
   backend::PresentGate::ScopedPresent gate(GetPresentGate());
   if (!gate.entered()) {
     presentation_->Discard();
+    if (ivi::diag::ProbeCountingEnabled()) {
+      ivi::diag::ProbeCounters().gate_skipped.fetch_add(
+          1, std::memory_order_relaxed);
+    }
     return true;
   }
 
