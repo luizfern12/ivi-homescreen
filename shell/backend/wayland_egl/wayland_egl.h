@@ -209,6 +209,24 @@ class WaylandEglBackend : public Egl, public Backend {
     }
   }
 
+  /**
+   * @brief Parking is only meaningful when the provider is usable.
+   *
+   * A provider exists whenever Display bound wp_presentation, but Flutter
+   * only uses our vsync callback when the provider is Usable() (clock
+   * compatible, IVI_WL_VSYNC not 0). Otherwise the engine's wall-clock
+   * scheduler drives frames and SetParked() has nothing to withhold, so
+   * claiming we can park would let hide report success without stopping a
+   * single frame.
+   */
+  [[nodiscard]] bool CanParkVsync() const override {
+    return vsync_ != nullptr && vsync_->Usable();
+  }
+
+  [[nodiscard]] bool IsVsyncParked() const override {
+    return vsync_ != nullptr && vsync_->IsParked();
+  }
+
   void StopVsyncMonitor() override;
 
   /**

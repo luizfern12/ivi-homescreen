@@ -397,6 +397,33 @@ class Backend {
   virtual void SetVsyncParked(bool /*parked*/) {}
 
   /**
+   * @brief Whether parking frame production can take effect on this backend.
+   *
+   * SetVsyncParked() is a no-op for a backend with no vsync source, and on
+   * Wayland it is meaningless when the host never advertised wp_presentation
+   * (or IVI_WL_VSYNC=0): Flutter then runs its internal wall-clock scheduler
+   * and never calls this backend's vsync callback, so withholding a baton
+   * cannot stop frames. A caller that wants "hide means no more frames" must
+   * ask this first and refuse the request when it is false, rather than park,
+   * discover nothing happened, and report a lie.
+   *
+   * Default false: a backend that does not override IsVsyncParked() has no
+   * parking to offer.
+   */
+  [[nodiscard]] virtual bool CanParkVsync() const { return false; }
+
+  /**
+   * @brief Whether frame production is currently parked by SetVsyncParked().
+   *
+   * Reports what the backend actually did, not what a caller asked for: a
+   * backend that cannot park returns false regardless of any request. Used to
+   * confirm a hide took effect before replying to the platform channel.
+   *
+   * Default false, matching SetVsyncParked()'s no-op default.
+   */
+  [[nodiscard]] virtual bool IsVsyncParked() const { return false; }
+
+  /**
    * @brief Release the backend's GPU / windowing-system resources (render
    * surface, native window, GL contexts, display connection).
    *
