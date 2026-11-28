@@ -368,6 +368,18 @@ FlutterRendererConfig WaylandEglBackend::GetRenderConfig() {
         state->view_controller->engine->GetBackend());
     b->RunDeferredDestroys();
 
+    // Present gate (Step 2): check BEFORE requesting wp_presentation feedback.
+    // A skipped present must not request feedback: requesting feedback before
+    // the gate (old order) created a wp_presentation_feedback for a commit that
+    // never happened, leaving feedback pending/retirement accounting out of
+    // sync with real commits. Skipping here returns success without swapping,
+    // committing, or requesting feedback.
+    backend::PresentGate::ScopedPresent gate(b->GetPresentGate());
+    if (!gate.entered()) {
+      b->presentation_->Discard();
+      return true;
+    }
+
     // Request wp_presentation feedback before the swap so it binds to
     // THIS commit. No-op when wp_presentation isn't usable.
     b->RequestPresentationFeedback();
@@ -1152,6 +1164,17 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
   // current. Freed on the platform thread instead, with no context, the
   // textures stayed, and the driver kept each one's dma-buf open.
   RunDeferredDestroys();
+
+  // Gate BEFORE feedback: a skipped present must not request feedback or
+  // commit. Old order requested feedback before gate, creating pending
+  // feedback with no matching commit. Discard() marks no-commit for the
+  // previous frame bookkeeping only; no new feedback is requested.
+  backend::PresentGate::ScopedPresent gate(GetPresentGate());
+  if (!gate.entered()) {
+    presentation_->Discard();
+    return true;
+  }
+
   // Request wp_presentation feedback before the swap so it binds to THIS
   // commit. Both the fast path (BlitBackingStoreToWindow) and the general
   // path below end in eglSwapBuffers, and both want feedback — do it once
