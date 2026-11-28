@@ -20,7 +20,10 @@ uint64_t ForeignToplevelClient::NowMs() {
 
 bool ForeignToplevelClient::TryBindGlobal(wl_registry* registry, uint32_t name,
     std::string_view interface, uint32_t version) {
-  if (interface != ftc::zwlr_foreign_toplevel_manager_v1_traits::interface_name) return false;
+  if (interface != ftc::zwlr_foreign_toplevel_manager_v1_traits::interface_name) {
+    ihs::log::info("[ForeignToplevel] ignore iface={} expected={}", interface, ftc::zwlr_foreign_toplevel_manager_v1_traits::interface_name);
+    return false;
+  }
   if (manager_.Get()) return true;
   display_ = wl_proxy_get_display(reinterpret_cast<wl_proxy*>(registry));
   const uint32_t bind_ver = std::min(version, ftc::zwlr_foreign_toplevel_manager_v1_traits::version);
@@ -29,7 +32,7 @@ bool ForeignToplevelClient::TryBindGlobal(wl_registry* registry, uint32_t name,
   if (!raw) { ihs::log::warn("[ForeignToplevel] manager bind failed"); return true; }
   manager_.Get()->owner = this; manager_.Get()->_SetProxy(raw);
   { std::lock_guard<std::mutex> l(mu_); synced_ = false; }
-  ihs::log::info("[ForeignToplevel] bound manager v{} name={} app_id='{}'", bind_ver, name, app_id_);
+  ihs::log::info("[ForeignToplevel] bound manager v{} name={} app_id='{}' proxy={}", bind_ver, name, app_id_, fmt::ptr(raw));
   return true;
 }
 

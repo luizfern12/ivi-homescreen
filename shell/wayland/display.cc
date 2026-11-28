@@ -377,7 +377,8 @@ void Display::HandleGlobal(wl::CRegistry& reg,
   // each global is offered to at most one owner.
   else if (std::string_view(interface).rfind("zwlr_foreign_toplevel", 0) == 0) {
     ihs::log::info("[ForeignToplevel] global iface={} name={} v={}", interface, name, version);
-    if (d->foreign_toplevel_.TryBindGlobal(registry, name, interface, version)) {}
+    bool ok = d->foreign_toplevel_.TryBindGlobal(registry, name, interface, version);
+    ihs::log::info("[ForeignToplevel] TryBindGlobal iface={} ok={} bound={}", interface, ok, d->foreign_toplevel_.bound());
   }
   else if (d->m_vsync.TryBindGlobal(registry, name, interface, version) ||
            d->input_timestamps_.TryBindGlobal(registry, name, interface,
