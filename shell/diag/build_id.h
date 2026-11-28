@@ -5,14 +5,25 @@
 #pragma once
 #include <cstdio>
 #include "config/common.h"
+#if __has_include("config/git_build_id.h")
+#include "config/git_build_id.h"
+#endif
 #include "logging/logging.h"
 namespace ivi::diag {
+inline const char* BuildGitSha() {
+#if __has_include("config/git_build_id.h")
+  return ivi::kGitCommitHashBuild;
+#else
+  return kGitCommitHash;
+#endif
+}
 inline void LogBuildIdentity() {
-  const char* msg =
-      "[Build] sha=%s built=%s %s gate=present_gate diag=hide_probe\n";
+  const char* sha = BuildGitSha();
   ihs::log::info("[Build] sha={} built={} {} gate=present_gate diag=hide_probe",
-                 kGitCommitHash, __DATE__, __TIME__);
-  std::fprintf(stderr, msg, kGitCommitHash, __DATE__, __TIME__);
+                 sha, __DATE__, __TIME__);
+  std::fprintf(stderr,
+               "[Build] sha=%s built=%s %s gate=present_gate diag=hide_probe\n",
+               sha, __DATE__, __TIME__);
   std::fflush(stderr);
 }
 }  // namespace ivi::diag

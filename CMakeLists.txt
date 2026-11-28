@@ -139,6 +139,29 @@ include(logging_helpers)
 
 configure_file(cmake/config_common.h.in ${PROJECT_BINARY_DIR}/config/common.h)
 
+# Build-time git hash refresh (DIAGNOSTIC-ONLY build identity). configure-time
+# kGitCommitHash in config/common.h can become stale when building without
+# reconfigure; this target regenerates config/git_build_id.h each build.
+find_package(Git QUIET)
+set(_IVI_GIT_BUILD_ID ${PROJECT_BINARY_DIR}/config/git_build_id.h)
+if(GIT_FOUND)
+  add_custom_target(ivi_git_build_id ALL
+    COMMAND ${CMAKE_COMMAND}
+      -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
+      -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+      -DOUTPUT_FILE=${_IVI_GIT_BUILD_ID}
+      -P ${CMAKE_SOURCE_DIR}/cmake/gen_git_hash.cmake
+    BYPRODUCTS ${_IVI_GIT_BUILD_ID}
+    COMMENT "Refreshing git build id"
+    VERBATIM)
+else()
+  file(WRITE ${_IVI_GIT_BUILD_ID} "// Generated (git not found)
+#pragma once
+namespace ivi { constexpr char kGitCommitHashBuild[] = "unknown"; }
+")
+  add_custom_target(ivi_git_build_id ALL COMMENT "git not found; using unknown build id")
+endif()
+
 #
 # ihs_shared: C-ABI shared library for out-of-tree FFI plugins (logging,
 # tracing, platform-view negotiation, config). See docs/PLUGIN_ABI.md.

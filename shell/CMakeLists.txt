@@ -108,6 +108,11 @@ set_target_properties(${PROJECT_NAME}
         PROPERTIES OUTPUT_NAME "${EXE_OUTPUT_NAME}"
 )
 
+# Build-time git hash dependency (DIAGNOSTIC-ONLY).
+add_dependencies(${PROJECT_NAME} ivi_git_build_id)
+target_include_directories(${PROJECT_NAME} PRIVATE ${PROJECT_BINARY_DIR})
+
+
 
 if (BUILD_BACKEND_WAYLAND_VULKAN)
     target_sources(${PROJECT_NAME} PRIVATE
