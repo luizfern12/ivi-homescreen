@@ -87,11 +87,13 @@ class XdgShellSurface final : public ShellSurface {
     }
     xdg_toplevel_.Get()->app_ = this;
 
+    ihs::log::info("[XdgShell] Configure app_id='{}' title='{}' fullscreen={} shell_display={}",
+                   config_.app_id, config_.app_id, config_.fullscreen, shell_display_!=nullptr);
     xdg_toplevel_.Get()->SetAppId(config_.app_id.c_str());
     xdg_toplevel_.Get()->SetTitle(config_.app_id.c_str());
     if (shell_display_) {
       shell_display_->foreign_toplevel().set_app_id(config_.app_id);
-      ihs::log::info("[ForeignToplevel] set app_id='{}'", config_.app_id);
+      ihs::log::info("[ForeignToplevel] app_id set from xdg '{}'", config_.app_id);
     }
     if (config_.fullscreen) {
       SetFullscreen(config_.output);

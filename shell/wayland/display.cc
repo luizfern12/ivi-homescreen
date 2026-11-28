@@ -137,9 +137,12 @@ Display::Display(const bool enable_cursor,
   if (foreign_toplevel_.bound()) {
     wl_display_roundtrip(m_display);
     foreign_toplevel_.MarkSynced();
-    ihs::log::info("[ForeignToplevel] initial roundtrip synced handles={}", foreign_toplevel_.SnapshotHandles().size());
+    auto snap = foreign_toplevel_.SnapshotHandles();
+    ihs::log::info("[ForeignToplevel] initial roundtrip synced handles={}", snap.size());
+    for (auto& h : snap) ihs::log::info("[ForeignToplevel] handle app_id='{}' title='{}' min={}", h.app_id, h.title, h.minimized);
   } else {
     foreign_toplevel_.MarkSynced(); // not bound => no handles to wait for
+    ihs::log::warn("[ForeignToplevel] manager not bound at sync");
   }
 
   // Post-registry handshake (AGL roundtrips for agl_shell.bound_ok/bound_fail;

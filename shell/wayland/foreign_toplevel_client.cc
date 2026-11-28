@@ -21,10 +21,9 @@ uint64_t ForeignToplevelClient::NowMs() {
 bool ForeignToplevelClient::TryBindGlobal(wl_registry* registry, uint32_t name,
     std::string_view interface, uint32_t version) {
   if (interface != ftc::zwlr_foreign_toplevel_manager_v1_traits::interface_name) {
-    ihs::log::info("[ForeignToplevel] ignore iface={} expected={}", interface, ftc::zwlr_foreign_toplevel_manager_v1_traits::interface_name);
     return false;
   }
-  if (manager_.Get()) return true;
+  if (manager_.Get() && manager_.Get()->GetProxy()) return true;
   display_ = wl_proxy_get_display(reinterpret_cast<wl_proxy*>(registry));
   const uint32_t bind_ver = std::min(version, ftc::zwlr_foreign_toplevel_manager_v1_traits::version);
   auto* raw = static_cast<wl_proxy*>(wl_registry_bind(registry, name,
@@ -37,7 +36,9 @@ bool ForeignToplevelClient::TryBindGlobal(wl_registry* registry, uint32_t name,
 }
 
 void ForeignToplevelClient::set_app_id(std::string_view app_id) {
-  std::lock_guard<std::mutex> l(mu_); app_id_ = std::string(app_id);
+  std::lock_guard<std::mutex> l(mu_);
+  app_id_ = std::string(app_id);
+  ihs::log::info("[ForeignToplevel] app_id set to '{}'", app_id_);
 }
 bool ForeignToplevelClient::is_ours(const std::string_view& app_id) const {
   std::lock_guard<std::mutex> l(mu_); return !app_id_.empty() && app_id == app_id_;
