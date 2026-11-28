@@ -526,7 +526,7 @@ void FlutterView::Resume() {
   SetReason(ivi::SuspendReasons::kOutputDisconnected, false);
 }
 
-bool FlutterView::Hide() {
+FlutterView::HideResult FlutterView::HideWithResult() {
   // The whole check happens before any state changes, so a failed hide is
   // side-effect free. Parking first and discovering it did nothing would mean
   // either saying "parked" (false) or rolling the reason back after having
@@ -537,25 +537,42 @@ bool FlutterView::Hide() {
         "(no usable wp_presentation, or IVI_WL_VSYNC=0), so the window would "
         "stay visible and keep painting",
         m_index);
-    return false;
+    return {.parked = false, .gate_timed_out = false};
   }
 
+  // Step 2 present gate: park vsync first so no new batons arrive, then close
+  // the gate. Closing waits for in-flight presents (raster thread) to drain
+  // with a timeout. It must not block the raster thread; the gate only waits
+  // on a condition variable while TryEnter/Exit take a short mutex. This is
+  // called from platform thread (window channel). No lock held here is taken
+  // by present paths.
   SetReason(ivi::SuspendReasons::kAppHidden, true);
+
+  const auto gate = m_backend->ClosePresentGate();
+  if (gate.timed_out) {
+    ihs::log::warn(
+        "[FlutterView] view {}: hide present gate close timed out after {} ms "
+        "(executing_at_close={}); gate remains closed, presents will be "
+        "skipped until show",
+        m_index, gate.wait_ms, gate.executing_at_close);
+  } else {
+    ihs::log::info(
+        "[FlutterView] view {}: hide present gate closed (executing_at_close={}, "
+        "wait_ms={})",
+        m_index, gate.executing_at_close, gate.wait_ms);
+  }
 
   const bool parked = m_backend->IsVsyncParked();
   if (!parked) {
-    // CanParkVsync() said yes but the provider disagrees -- only reachable if
-    // a concurrent Show() cleared the reason between the two calls. The reason
-    // is deliberately left set (Show() clears it); report what is true.
     ihs::log::error(
         "[FlutterView] view {}: hide set the app-hidden reason but vsync is "
         "not parked; the reason stays set and Show() must clear it",
         m_index);
   } else {
-    ihs::log::info("[FlutterView] view {}: window hidden (vsync parked)",
-                   m_index);
+    ihs::log::info("[FlutterView] view {}: window hidden (vsync parked, gate_timed_out={})",
+                   m_index, gate.timed_out);
   }
-  return parked;
+  return {.parked = parked, .gate_timed_out = gate.timed_out};
 }
 
 void FlutterView::Show() {
@@ -576,6 +593,18 @@ void FlutterView::Show() {
   if (ivi::diag::ProbeCountingEnabled()) {
     ihs::log::info("[HideProbe] view {}: Show() entry, reasons={:#x}", m_index,
                    m_suspend_reasons.Value());
+  }
+
+  // Step 2 ordering/coupling: open present gate whenever kAppHidden clears,
+  // regardless of other suspend reasons. The gate is closed only by Hide().
+  // Open before clearing the reason so an eventual unpark cannot deliver a
+  // baton into a closed gate. If other reasons keep the view parked,
+  // SetReason below will not unpark and we return; gate is open and ready for
+  // the eventual Resume().
+  if (m_backend != nullptr) {
+    m_backend->OpenPresentGate();
+    ihs::log::info("[FlutterView] view {}: present gate opened on Show()",
+                   m_index);
   }
 
   SetReason(ivi::SuspendReasons::kAppHidden, false);

@@ -85,7 +85,6 @@ class WindowHandlerPlugin final : public flutter::Plugin {
       const flutter::MethodCall<flutter::EncodableValue>& call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
     if (view_ == nullptr) {
-      // Headless engines have no window; say so instead of pretending.
       result->Error("no-view",
                     "This engine has no window to hide or show.");
       return;
@@ -93,28 +92,31 @@ class WindowHandlerPlugin final : public flutter::Plugin {
 
     const std::string& method = call.method_name();
     if (method == "hide") {
-      if (!view_->Hide()) {
+      const auto hide = view_->HideWithResult();
+      if (!hide.parked) {
         result->Error(
             "not-parked",
             "vsync parking is unavailable on this display, so the window "
             "would stay visible and keep painting");
         return;
       }
-      result->Success(flutter::EncodableValue(ParkedState()));
+      result->Success(flutter::EncodableValue(ParkedState(hide.gate_timed_out)));
     } else if (method == "show") {
       view_->Show();
-      result->Success(flutter::EncodableValue(ParkedState()));
+      result->Success(flutter::EncodableValue(ParkedState(false)));
     } else {
       result->NotImplemented();
     }
   }
 
-  // {parked: bool}: what the backend is actually doing, not what was asked.
-  flutter::EncodableMap ParkedState() const {
+  // {parked: bool, gate_timed_out: bool}: actual backend state + gate result.
+  flutter::EncodableMap ParkedState(bool gate_timed_out) const {
     flutter::EncodableMap map;
     Backend* backend = view_->GetBackend();
     map[flutter::EncodableValue("parked")] = flutter::EncodableValue(
         backend != nullptr && backend->IsVsyncParked());
+    map[flutter::EncodableValue("gate_timed_out")] =
+        flutter::EncodableValue(gate_timed_out);
     return map;
   }
 
