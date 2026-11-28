@@ -103,17 +103,28 @@ class WaylandEglBackend : public Egl, public Backend {
   ~WaylandEglBackend() override;
 
   /// Called when a present is skipped by the hide/show gate. Marks damage
-  /// history as untrusted until invalidated after reopen.
+  /// history as untrusted until invalidated after reopen. Raster thread.
   void MarkPresentSkippedByGate() {
     m_skipped_since_open.store(true, std::memory_order_release);
   }
 
-  /// If presents were skipped since gate open, invalidate damage history so the
-  /// next kDamageInvalidatePresents presents report full-surface existing
-  /// damage. No-op when no frame was skipped or when disabled by
-  /// SIGG_DISABLE_DAMAGE_INVALIDATE=1 (diag/A-B testing).
+  /// Platform-thread request: if presents were skipped since gate open, ask the
+  /// raster thread to invalidate damage history on the next populate call.
+  /// No-op when no frame was skipped. The actual clear happens on raster in
+  /// ConsumeDamageInvalidationRequest() to avoid racing m_damage_history.
   void InvalidateDamageHistoryIfSkipped() {
     if (!m_skipped_since_open.exchange(false, std::memory_order_acq_rel)) {
+      return;
+    }
+    m_damage_invalidate_requested.store(true, std::memory_order_release);
+  }
+
+  /// Raster thread: perform deferred damage-history invalidation requested by
+  /// Show(). Clears history and arms kDamageInvalidatePresents full-damage
+  /// presents. No-op when not requested or when disabled by
+  /// SIGG_DISABLE_DAMAGE_INVALIDATE=1 (diag/A-B testing).
+  void ConsumeDamageInvalidationRequest() {
+    if (!m_damage_invalidate_requested.exchange(false, std::memory_order_acq_rel)) {
       return;
     }
     const char* disable = std::getenv("SIGG_DISABLE_DAMAGE_INVALIDATE");
@@ -338,9 +349,12 @@ class WaylandEglBackend : public Egl, public Backend {
   // be easily computed.
   std::list<FlutterRect> m_damage_history{};
 
-  // Step 2 hide/show: set when a present was skipped by the gate; consumed on
-  // Show() reopen to invalidate damage history for kDamageInvalidatePresents.
+  // Step 2 hide/show damage invalidation (raster/platform coordination).
+  // m_skipped_since_open: set on raster gate-skip, exchanged by platform.
+  // m_damage_invalidate_requested: set on platform, consumed on raster.
+  // m_damage_invalidate_remaining: set/dec on raster.
   std::atomic<bool> m_skipped_since_open{false};
+  std::atomic<bool> m_damage_invalidate_requested{false};
   std::atomic<int> m_damage_invalidate_remaining{0};
 
   /**

@@ -437,6 +437,17 @@ FlutterRendererConfig WaylandEglBackend::GetRenderConfig() {
       // partial-repaint extension wasn't provided.
       result = b->SwapBuffers();
     }
+    if (ivi::diag::ProbeCountingEnabled()) {
+      uint64_t mark = ivi::diag::ProbeCounters().first_swap_mark_armed.load(
+          std::memory_order_acquire);
+      if (mark != 0) {
+        const char* env = std::getenv("SIGG_HIDE_MARK_STDERR");
+        if (env != nullptr && std::string_view(env) == "1") {
+          std::fprintf(stderr, "[HideMark] first-swap-after-show before\n");
+          std::fflush(stderr);
+        }
+      }
+    }
     if (profile_enabled) {
       b->RecordSwapDuration(LibFlutterEngine->GetCurrentTime() - t0);
     }
@@ -466,6 +477,15 @@ FlutterRendererConfig WaylandEglBackend::GetRenderConfig() {
             ihs::log::info("[HideProbe] show->first-present ms={}", ms);
           }
         }
+        uint64_t mark = 1;
+        if (ivi::diag::ProbeCounters().first_swap_mark_armed.compare_exchange_strong(
+                mark, 0, std::memory_order_acq_rel)) {
+          if (std::getenv("SIGG_HIDE_MARK_STDERR") != nullptr &&
+              std::string_view(std::getenv("SIGG_HIDE_MARK_STDERR")) == "1") {
+            std::fprintf(stderr, "[HideMark] first-swap-after-show after\n");
+            std::fflush(stderr);
+          }
+        }
       }
     }
     return result;
@@ -481,6 +501,9 @@ FlutterRendererConfig WaylandEglBackend::GetRenderConfig() {
     // Reuse the per-fbo slot in the map. operator[] default-constructs the
     // FlutterRect on first use and returns a stable reference thereafter
     // (std::unordered_map keeps node addresses stable across insertions).
+    // Raster-thread only; InvalidateDamageHistoryIfSkipped() runs on platform
+    // thread and only sets an atomic request consumed here.
+    b->ConsumeDamageInvalidationRequest();
     FlutterRect& slot = b->m_existing_damage_map[fbo_id];
     slot = FlutterRect{0, 0, static_cast<double>(b->m_initial_width),
                        static_cast<double>(b->m_initial_height)};
