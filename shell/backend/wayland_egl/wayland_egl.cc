@@ -1471,6 +1471,9 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
 #if BUILD_HUD
   MaybeRenderHud(layers, count);
 #endif
+  // Gate already entered at PresentLayers() entry (ScopedPresent gate at 1233);
+  // this swap is inside that scope. BlitBackingStoreToWindow() fast path is
+  // also under the same scope. Do not TryEnter again here.
   const bool swapped = SwapBuffers();
   FinishPresentation(feedback, swapped);
   return swapped && ok;

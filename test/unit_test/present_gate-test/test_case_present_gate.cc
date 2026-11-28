@@ -149,3 +149,33 @@ TEST(PresentGate, ShowClearsGateWhileOtherReasonKeepsViewParked) {
   }
   EXPECT_TRUE(swapped);
 }
+
+TEST(PresentGate, ScopedPresentHeldAcrossFullPresentPath) {
+  // PresentLayers holds one ScopedPresent across fast/general swap paths.
+  // Close() requested mid-present must wait, not allow a mid-frame skip.
+  backend::PresentGate gate;
+  std::atomic<bool> close_started{false};
+  std::atomic<bool> close_done{false};
+  std::atomic<bool> timed_out{true};
+
+  std::thread closer;
+  {
+    backend::PresentGate::ScopedPresent present(gate);
+    ASSERT_TRUE(present.entered());
+    closer = std::thread([&] {
+      close_started.store(true, std::memory_order_release);
+      auto r = gate.Close(1000);
+      timed_out.store(r.timed_out, std::memory_order_release);
+      close_done.store(true, std::memory_order_release);
+    });
+    while (!close_started.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    EXPECT_FALSE(close_done.load(std::memory_order_acquire));
+  }
+  closer.join();
+  EXPECT_TRUE(close_done.load(std::memory_order_acquire));
+  EXPECT_FALSE(timed_out.load(std::memory_order_acquire));
+  EXPECT_TRUE(gate.IsClosed());
+}
