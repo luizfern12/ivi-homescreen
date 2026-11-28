@@ -29,6 +29,7 @@
 #include "flutter_desktop_view_controller_state.h"
 #include "view/display_metadata.h"
 #include "view/platform_view_scene.h"
+#include "view/suspend_reasons.h"
 #if BUILD_ACCESSIBILITY
 #include "shell/accessibility/accessibility_tree.h"
 #endif
@@ -283,6 +284,11 @@ class FlutterView {
    * Idempotent: suspending a suspended view does nothing, so repeated output
    * events do not re-notify plugins.
    *
+   * This is the output-disconnected reason; Suspend()/Resume() keep their
+   * original meaning exactly, including their behavior when another reason
+   * (the app hiding its window) is also set: the view stays parked until both
+   * have gone away.
+   *
    * @relation
    * internal
    */
@@ -290,6 +296,11 @@ class FlutterView {
 
   /**
    * @brief Unpark the view; the inverse of Suspend().
+   *
+   * Clears the output-disconnected reason only. With the app-hidden reason
+   * still set the view remains parked, which is what lets an output returning
+   * mid-hide not paint a window the application asked to have hidden.
+   *
    * @relation
    * internal
    */
@@ -297,8 +308,14 @@ class FlutterView {
 
  private:
   // The one place the parked state changes: parks/unparks frame production and
-  // then tells the plugins. Public entry points are Suspend()/Resume().
-  void SetSuspended(bool suspended);
+  // then tells the plugins. Public entry points are Suspend()/Resume() (the
+  // output-disconnected reason) and Hide()/Show() (the app-hidden reason).
+  //
+  // The backend and the plugins are only touched when the parked state flips
+  // (no reasons -> some, or back), never when a second reason is added or a
+  // non-last reason is removed; Suspend/Resume therefore behave exactly as
+  // they did with a single bool.
+  void SetReason(uint32_t reason, bool on);
 
   // The extent and surface scale this view reports right now, from whichever
   // backend is active at RUNTIME -- DRM and software adopt the panel's mode,
@@ -309,7 +326,15 @@ class FlutterView {
   [[nodiscard]] homescreen::ViewExtent ResolveViewExtent() const;
 
  public:
-  [[nodiscard]] bool IsSuspended() const { return m_suspended; }
+  /// True while the view is parked for any reason (output gone, or the app
+  /// hid the window). Previously this meant "output disconnected"; the
+  /// distinction is available through GetSuspendReasons().
+  [[nodiscard]] bool IsSuspended() const { return m_suspend_reasons.Any(); }
+
+  /// The reasons this view is parked for; see SuspendReasons.
+  [[nodiscard]] const ivi::SuspendReasons& GetSuspendReasons() const {
+    return m_suspend_reasons;
+  }
 
   /// This view's platform task runner, or nullptr before Initialize(). Exposed
   /// for the OSGi host, which pins a critical bundle's engine thread to the
@@ -483,9 +508,9 @@ class FlutterView {
   // disagree.
   std::optional<std::string> m_wayland_bound_output;
 
-  // Parked: the view's output went away and its platform views were told to
-  // stop producing. Not a teardown -- the engine and surface are untouched.
-  bool m_suspended = false;
+  // Why the view is parked: the output went away, the app hid the window, or
+  // both. The view is parked while any reason is set; see SetReason().
+  ivi::SuspendReasons m_suspend_reasons;
 
   // Platform views in and out of the scene, frame by frame; a view that
   // leaves it is suspended on its own, parked view or not.

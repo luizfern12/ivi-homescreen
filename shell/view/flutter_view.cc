@@ -205,7 +205,7 @@ FlutterView::FlutterView(Configuration::Config config,
 #if BUILD_COMPOSITOR
           if (auto* registry = GetPlatformViewRegistry()) {
             registry->SetSuspended(static_cast<int32_t>(id),
-                                   suspended || m_suspended);
+                                   suspended || m_suspend_reasons.Any());
           }
 #endif
         });
@@ -482,42 +482,46 @@ void NotifySuspended(const FlutterView* view, const bool suspended) {
 
 }  // namespace
 
-void FlutterView::SetSuspended(const bool suspended) {
-  if (m_suspended == suspended) {
-    return;  // repeated output events must not re-notify plugins
+void FlutterView::SetReason(const uint32_t reason, const bool on) {
+  // Only a parked<->unparked transition reaches the backend or the plugins:
+  // adding a second reason, or clearing one of two, leaves the view parked and
+  // is silent. That is what keeps Suspend()/Resume() behavior identical to
+  // their single-bool implementation.
+  if (!m_suspend_reasons.Set(reason, on)) {
+    return;  // no change in parked state (repeated or non-last reason)
   }
-  m_suspended = suspended;
+  const bool parked = m_suspend_reasons.Any();
 
   // Frame production first, because it cannot fail and does not depend on the
   // engine: withholding the vsync baton means Flutter asked for a frame and
   // gets no answer, so nothing is built, rastered or scanned out. Unparking
   // hands back the baton that was being held.
   if (m_backend) {
-    m_backend->SetVsyncParked(suspended);
+    m_backend->SetVsyncParked(parked);
   }
 
-  // Then the plugins, which is best-effort. m_suspended is deliberately NOT
-  // conditional on this posting: it is what SetVsyncParked was told, and
+  // Then the plugins, which is best-effort. The reason mask is deliberately
+  // NOT conditional on this posting: it is what SetVsyncParked was told, and
   // leaving it unset on a failed post would strand the view parked -- a later
-  // Resume() would see !m_suspended, return early, and never unpark.
+  // Resume() would see no transition, return early, and never unpark.
   if (!PostToPlatformThread(
-          [this, suspended] { NotifySuspended(this, suspended); })) {
+          [this, parked] { NotifySuspended(this, parked); })) {
     // No running engine means no plugin can have registered yet, so there is
     // nobody to tell; in practice this is shutdown. Say so rather than
     // leaving a silent gap between the view's state and the plugins'.
     ihs::log::warn(
         "[FlutterView] view {}: {} with no running engine; platform views were "
         "not notified",
-        m_index, suspended ? "suspended" : "resumed");
+        m_index, parked ? "suspended" : "resumed");
   }
 }
 
 void FlutterView::Suspend() {
-  SetSuspended(true);
+  SetReason(ivi::SuspendReasons::kOutputDisconnected, true);
 }
 
 void FlutterView::Resume() {
-  SetSuspended(false);
+  SetReason(ivi::SuspendReasons::kOutputDisconnected, false);
 }
 
 bool FlutterView::PostToPlatformThread(std::function<void()> fn) const {
