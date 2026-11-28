@@ -194,31 +194,34 @@ struct StressRunner {
     if (k > n) { ihs::log::info("[HideProbe] stress complete cycles={}", n); return; }
     ihs::log::info("[HideProbe] cycle {} Hide entry tid={}", k, static_cast<unsigned long long>(std::hash<std::thread::id>{}(std::this_thread::get_id())));
     ivi::diag::ProbeCounters().stress_cycle.store(static_cast<uint64_t>(k), std::memory_order_release);
-    auto hr = view->HideWithResult();
-    LogHideResult(hr);
-    const bool hide_ok = hr.parked;
-    const uint64_t wait_ms = ProbeCounters().gate_wait_ms.load(std::memory_order_relaxed);
-    const uint64_t exec = ProbeCounters().gate_exec_at_close.load(std::memory_order_relaxed);
-    const uint64_t gate_to = ProbeCounters().gate_timeout.load(std::memory_order_relaxed);
-    ihs::log::info("[HideProbe] cycle {} hide-ok={} executing-at-close={} close-wait-ms={} timed-out={} tid={}",
-                   k, hide_ok, exec, wait_ms, gate_to > 0, static_cast<unsigned long long>(std::hash<std::thread::id>{}(std::this_thread::get_id())));
-    rng = rng * 1664525u + 1013904223u;
-    const int hold = static_cast<int>(rng % 501u);
-    timer->expires_after(std::chrono::milliseconds(hold));
-    timer->async_wait([self](const asio::error_code& ec) {
-      if (ec) { ihs::log::info("[HideProbe] stress show timer ended ec={}", ec.message()); return; }
-      RunOnStrand(self, "AfterHold", [self]() { self->AfterHold(self); });
+    view->HideAsync([self](FlutterView::HideResult hr) {
+      LogHideResult(hr);
+      const uint64_t wait_ms = ProbeCounters().gate_wait_ms.load(std::memory_order_relaxed);
+      const uint64_t exec = ProbeCounters().gate_exec_at_close.load(std::memory_order_relaxed);
+      const uint64_t gate_to = ProbeCounters().gate_timeout.load(std::memory_order_relaxed);
+      ihs::log::info("[HideProbe] cycle {} hide-ok={} minimized={} confirmed={} executing-at-close={} close-wait-ms={} timed-out={} err={}",
+                     self->k, hr.parked, hr.minimized, hr.minimized_confirmed, exec, wait_ms, gate_to > 0, hr.error_code);
+      self->rng = self->rng * 1664525u + 1013904223u;
+      const int hold = static_cast<int>(self->rng % 501u);
+      self->timer->expires_after(std::chrono::milliseconds(hold));
+      self->timer->async_wait([self](const asio::error_code& ec) {
+        if (ec) { ihs::log::info("[HideProbe] stress show timer ended ec={}", ec.message()); return; }
+        RunOnStrand(self, "AfterHold", [self]() { self->AfterHold(self); });
+      });
     });
   }
 
   void AfterHold(const std::shared_ptr<StressRunner>& self) {
     ihs::log::info("[HideProbe] cycle {} show entry tid={}", k, static_cast<unsigned long long>(std::hash<std::thread::id>{}(std::this_thread::get_id())));
     ArmShowToFirstPresent();
-    view->Show();
-    ihs::log::info("[HideProbe] cycle {} Show exit tid={}", k, static_cast<unsigned long long>(std::hash<std::thread::id>{}(std::this_thread::get_id())));
-    ivi::diag::ProbeCounters().stress_cycle.store(0, std::memory_order_release);
-    ihs::log::info("[HideProbe] cycle {} done", k);
-    ScheduleNext(self);
+    view->ShowAsync([self](bool restored, bool activated, bool unconfirmed, std::string err) {
+      ihs::log::info("[HideProbe] cycle {} show-reply restored={} activated={} unconfirmed={} err={}",
+                     self->k, restored, activated, unconfirmed, err);
+      ihs::log::info("[HideProbe] cycle {} Show exit tid={}", self->k, static_cast<unsigned long long>(std::hash<std::thread::id>{}(std::this_thread::get_id())));
+      ivi::diag::ProbeCounters().stress_cycle.store(0, std::memory_order_release);
+      ihs::log::info("[HideProbe] cycle {} done", self->k);
+      self->ScheduleNext(self);
+    });
   }
 
   void ScheduleNext(const std::shared_ptr<StressRunner>& self) {
