@@ -30,6 +30,9 @@
 #include <asio/steady_timer.hpp>
 
 #include "backend/backend.h"
+#if BUILD_BACKEND_WAYLAND_EGL
+#include "backend/wayland_egl/wayland_egl.h"
+#endif
 #include "logging/logging.h"
 #include "task_runner.h"
 #include "view/flutter_view.h"
@@ -70,10 +73,19 @@ uint64_t NowMs() {
           .count());
 }
 
+void ArmShowToFirstPresent() {
+  const uint64_t ns = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+  ProbeCounters().show_armed_ns.store(ns, std::memory_order_release);
+}
+
 void DoShow(const std::shared_ptr<TaskRunner>& runner_sp, FlutterView* view,
             const char* reason) {
   ihs::log::info("[HideProbe] show firing reason={} now_ms={}", reason,
                  NowMs());
+  ArmShowToFirstPresent();
   // Show() must run on the platform thread, like the channel.
   asio::post(*runner_sp->GetStrandContext(), [view, reason]() {
     ihs::log::info("[HideProbe] show on strand reason={} now_ms={}", reason,
@@ -166,7 +178,38 @@ void StartHideProbeIfEnabled(FlutterView* view, TaskRunner* runner) {
                    static_cast<int>(getpid()));
   }
 
-  if (stress_n > 0) {
+  const bool gate_only = EnvIsOne("SIGG_GATE_ONLY_PROBE");
+  if (gate_only) {
+    ihs::log::info("[HideProbe] gate-only probe armed: close at {} ms, open after {} ms",
+                   at_ms, hold_ms);
+    hide_timer->expires_after(std::chrono::milliseconds(at_ms));
+    hide_timer->async_wait([view, runner_sp, hide_timer, hold_ms](const asio::error_code& ec) {
+      if (ec) return;
+      asio::post(*runner_sp->GetStrandContext(), [view, runner_sp, hide_timer, hold_ms]() {
+        auto* backend = view->GetBackend();
+        if (!backend) return;
+        const auto gate = backend->ClosePresentGate();
+        ihs::log::info("[HideProbe] gate-only close timed_out={} wait_ms={} executing_at_close={}",
+                       gate.timed_out, gate.wait_ms, gate.executing_at_close);
+        hide_timer->expires_after(std::chrono::milliseconds(hold_ms));
+        hide_timer->async_wait([view, runner_sp, hide_timer](const asio::error_code& ec2) {
+          (void)hide_timer;
+          if (ec2) return;
+          asio::post(*runner_sp->GetStrandContext(), [view]() {
+            auto* backend = view->GetBackend();
+            if (!backend) return;
+#if BUILD_BACKEND_WAYLAND_EGL
+            if (auto* egl = dynamic_cast<WaylandEglBackend*>(backend)) {
+              egl->InvalidateDamageHistoryIfSkipped();
+            }
+#endif
+            backend->OpenPresentGate();
+            ihs::log::info("[HideProbe] gate-only open");
+          });
+        });
+      });
+    });
+  } else if (stress_n > 0) {
     // DIAGNOSTICS ONLY: SIGG_HIDE_STRESS=N runs N hide/show cycles with random
     // 0..500ms gaps. Logs per cycle hide-ok/executing-at-close/close-wait-ms and
     // "cycle k done". Keeps probe behavior for other envs unchanged.
@@ -187,9 +230,11 @@ void StartHideProbeIfEnabled(FlutterView* view, TaskRunner* runner) {
         (void)gate_after;
         const uint64_t wait_ms = ProbeCounters().gate_wait_ms.load(std::memory_order_relaxed);
         const uint64_t exec = ProbeCounters().gate_exec_at_close.load(std::memory_order_relaxed);
+        const uint64_t gate_timeout_count =
+            ProbeCounters().gate_timeout.load(std::memory_order_relaxed);
         ihs::log::info(
-            "[HideProbe] cycle {} hide-ok={} executing-at-close={} close-wait-ms={} active_before={}",
-            k, hide_ok, exec, wait_ms, gate_before);
+            "[HideProbe] cycle {} hide-ok={} executing-at-close={} close-wait-ms={} timed-out={}",
+            k, hide_ok, exec, wait_ms, gate_timeout_count > 0);
         // Small random hold 0..500ms before show, then 0..500ms before next cycle.
         *rng = (*rng * 1664525u + 1013904223u);
         const int hold = static_cast<int>(*rng % 501u);
@@ -200,6 +245,8 @@ void StartHideProbeIfEnabled(FlutterView* view, TaskRunner* runner) {
             return;
           }
           asio::post(*runner_sp->GetStrandContext(), [view, runner_sp, hide_timer, stress_n, stress_state, rng, run_cycle, k]() mutable {
+            ihs::log::info("[HideProbe] cycle {} show", k);
+            ArmShowToFirstPresent();
             view->Show();
             ihs::log::info("[HideProbe] cycle {} done", k);
             *rng = (*rng * 1664525u + 1013904223u);
