@@ -306,6 +306,51 @@ class FlutterView {
    */
   void Resume();
 
+  /**
+   * @brief Hide the window: park frame production for the app-hidden reason.
+   *
+   * Checks Backend::CanParkVsync() BEFORE changing anything. A backend whose
+   * vsync source is not usable cannot stop frames, and setting the reason
+   * there would leave the view parked for a reason that does nothing while
+   * lying to the caller about the window being hidden. When the check fails
+   * this returns false and alters no state at all -- no reason, no backend
+   * call, no platform-view notification.
+   *
+   * The app-hidden reason is kept until Show(): an output returning while the
+   * app wants the window hidden must not unpark it.
+   *
+   * Called on the platform thread (the sigg_launcher/window channel). Sets an
+   * atomic bit, asks the backend to park (atomic) and posts the platform-view
+   * notification onto the platform strand; it never waits.
+   *
+   * @return true when frame production is actually parked.
+   * @relation
+   * internal
+   */
+  [[nodiscard]] bool Hide();
+
+  /**
+   * @brief Undo Hide() and request one frame for the restored surface.
+   *
+   * Clears the app-hidden reason; if another reason still holds the view
+   * (its output is gone) it stays parked. Once unparked, one frame is
+   * requested: while parked, Flutter's vsync request went unanswered, so the
+   * engine is idle and the window's surface needs to be painted again before
+   * the restored window shows anything.
+   *
+   * Called on the platform thread; the frame request is posted to the
+   * platform strand, so this never blocks either.
+   *
+   * @relation
+   * internal
+   */
+  void Show();
+
+  /// True while the app-hidden reason is set (regardless of other reasons).
+  [[nodiscard]] bool IsAppHidden() const {
+    return m_suspend_reasons.Has(ivi::SuspendReasons::kAppHidden);
+  }
+
  private:
   // The one place the parked state changes: parks/unparks frame production and
   // then tells the plugins. Public entry points are Suspend()/Resume() (the

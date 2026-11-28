@@ -17,6 +17,7 @@
 #include <chrono>
 #include <filesystem>
 #include "engine_switches.h"
+#include "libflutter_engine.h"
 #include "logging/logging.h"
 
 #include <cassert>
@@ -522,6 +523,80 @@ void FlutterView::Suspend() {
 
 void FlutterView::Resume() {
   SetReason(ivi::SuspendReasons::kOutputDisconnected, false);
+}
+
+bool FlutterView::Hide() {
+  // The whole check happens before any state changes, so a failed hide is
+  // side-effect free. Parking first and discovering it did nothing would mean
+  // either saying "parked" (false) or rolling the reason back after having
+  // already changed the view's state and told the plugins.
+  if (m_backend == nullptr || !m_backend->CanParkVsync()) {
+    ihs::log::warn(
+        "[FlutterView] view {}: hide refused; this backend cannot park vsync "
+        "(no usable wp_presentation, or IVI_WL_VSYNC=0), so the window would "
+        "stay visible and keep painting",
+        m_index);
+    return false;
+  }
+
+  SetReason(ivi::SuspendReasons::kAppHidden, true);
+
+  const bool parked = m_backend->IsVsyncParked();
+  if (!parked) {
+    // CanParkVsync() said yes but the provider disagrees -- only reachable if
+    // a concurrent Show() cleared the reason between the two calls. The reason
+    // is deliberately left set (Show() clears it); report what is true.
+    ihs::log::error(
+        "[FlutterView] view {}: hide set the app-hidden reason but vsync is "
+        "not parked; the reason stays set and Show() must clear it",
+        m_index);
+  } else {
+    ihs::log::info("[FlutterView] view {}: window hidden (vsync parked)",
+                   m_index);
+  }
+  return parked;
+}
+
+void FlutterView::Show() {
+  // Show while visible: nothing to clear, nothing to repaint. Keeping it a
+  // true no-op means a caller may use show() defensively without causing an
+  // extra frame mid-run.
+  if (!IsAppHidden()) {
+    ihs::log::debug("[FlutterView] view {}: show while not app-hidden; no-op",
+                    m_index);
+    return;
+  }
+
+  SetReason(ivi::SuspendReasons::kAppHidden, false);
+
+  if (IsSuspended()) {
+    ihs::log::debug(
+        "[FlutterView] view {}: app-hidden cleared, still parked for another "
+        "reason",
+        m_index);
+    return;
+  }
+
+  // Parking leaves the engine with a vsync request that was never answered,
+  // so it is idle: without this the restored window would come back with
+  // whatever the last frame left in its surface. ScheduleFrame is
+  // platform-thread-only, and this method is too, but posting keeps it safe
+  // for any future caller and costs one strand hop.
+  if (!PostToPlatformThread([this] {
+        if (m_state != nullptr && m_state->engine_state != nullptr &&
+            m_state->engine_state->flutter_engine != nullptr) {
+          LibFlutterEngine->ScheduleFrame(
+              m_state->engine_state->flutter_engine);
+        }
+      })) {
+    ihs::log::warn(
+        "[FlutterView] view {}: shown, but the engine is not running; no "
+        "frame was requested",
+        m_index);
+  } else {
+    ihs::log::info("[FlutterView] view {}: window shown (vsync unparked)",
+                   m_index);
+  }
 }
 
 bool FlutterView::PostToPlatformThread(std::function<void()> fn) const {

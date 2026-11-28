@@ -32,6 +32,12 @@
 
 #include "libflutter_engine.h"
 
+#include <flutter/encodable_value.h>
+#include <flutter/method_call.h>
+#include <flutter/method_channel.h>
+#include <flutter/method_result.h>
+#include <flutter/standard_method_codec.h>
+
 #if !defined(GL_RGBA8)
 #define GL_RGBA8 0x8058
 #endif
@@ -40,6 +46,83 @@ struct FlutterDesktopEngineState;
 struct FlutterDesktopView;
 
 static_assert(FLUTTER_ENGINE_VERSION == 1, "Engine version does not match");
+
+namespace {
+
+// sigg_launcher/window: hide or show the window while a game subprocess runs.
+// The GTK runner (linux/runner/my_application.cc) exposes the same channel
+// name and the same `hide`/`show` methods, so WindowService.dart has no
+// platform branch.
+//
+// `hide` parks vsync, which is what actually stops frames, and reports
+// {parked: bool}. When the backend cannot park (no usable wp_presentation, or
+// IVI_WL_VSYNC=0) it answers PlatformException("not-parked") and changes
+// nothing: there is no "park then discover it did not work" path.
+//
+// `show` clears the reason, unparks when no other reason remains, and asks
+// for one frame so the surface repaints after the idle period.
+//
+// Threading: method-channel callbacks run on the platform thread. Both paths
+// only set atomics, call the backend, and post the platform-view notification
+// onto the platform strand; neither waits, so the platform thread is never
+// blocked. Both results are therefore ready synchronously.
+class WindowHandlerPlugin final : public flutter::Plugin {
+ public:
+  WindowHandlerPlugin(flutter::BinaryMessenger* messenger, FlutterView* view)
+      : view_(view),
+        channel_(
+            std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+                messenger, "sigg_launcher/window",
+                &flutter::StandardMethodCodec::GetInstance())) {
+    channel_->SetMethodCallHandler(
+        [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+               std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                   result) { HandleMethodCall(call, std::move(result)); });
+  }
+
+ private:
+  void HandleMethodCall(
+      const flutter::MethodCall<flutter::EncodableValue>& call,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+    if (view_ == nullptr) {
+      // Headless engines have no window; say so instead of pretending.
+      result->Error("no-view",
+                    "This engine has no window to hide or show.");
+      return;
+    }
+
+    const std::string& method = call.method_name();
+    if (method == "hide") {
+      if (!view_->Hide()) {
+        result->Error(
+            "not-parked",
+            "vsync parking is unavailable on this display, so the window "
+            "would stay visible and keep painting");
+        return;
+      }
+      result->Success(flutter::EncodableValue(ParkedState()));
+    } else if (method == "show") {
+      view_->Show();
+      result->Success(flutter::EncodableValue(ParkedState()));
+    } else {
+      result->NotImplemented();
+    }
+  }
+
+  // {parked: bool}: what the backend is actually doing, not what was asked.
+  flutter::EncodableMap ParkedState() const {
+    flutter::EncodableMap map;
+    Backend* backend = view_->GetBackend();
+    map[flutter::EncodableValue("parked")] = flutter::EncodableValue(
+        backend != nullptr && backend->IsVsyncParked());
+    return map;
+  }
+
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+  FlutterView* view_;
+};
+
+}  // namespace
 
 // Populates |state|'s helper object fields that are common to normal and
 // headless mode.
@@ -104,6 +187,13 @@ void SetUpCommonEngineState(FlutterDesktopEngineState* state,
   state->osgi_bridge_handler = std::make_unique<ihs::osgi::OsgiBridgePlugin>(
       state->internal_plugin_registrar->messenger());
 #endif
+
+  // Window hide/show. Owned by the registrar so the channel outlives every
+  // callback it can deliver; the view pointer stays valid for the engine's
+  // lifetime (App owns the view and tears it down after the engine stops).
+  state->internal_plugin_registrar->AddPlugin(
+      std::make_unique<WindowHandlerPlugin>(
+          state->internal_plugin_registrar->messenger(), view));
 }
 
 FlutterDesktopEngineRef FlutterDesktopGetEngine(
