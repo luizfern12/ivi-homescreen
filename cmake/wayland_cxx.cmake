@@ -290,6 +290,18 @@ function(ivi_wayland_protocols target)
         MODE client-header EMIT_INTERFACE_TABLES
         OUTPUT wayland-protocols/input_timestamps_client.hpp TARGET ${target})
 
+    # wlr-foreign-toplevel-management — every surface build. Lets the launcher
+    # visually hide itself (minimize) while a game subprocess runs, then restore
+    # + activate on exit. Vendored: wlroots protocol, not in wayland-protocols.
+    # Source: swaywm/wlr-protocols unstable/, MIT/X11, Copyright © 2018 Ilia Bozhinov.
+    # No shipped wl/ helper carries its interface tables -> emit tables.
+    # Runtime-gated: no-op when compositor does not advertise the global.
+    _ivi_wl_generate(PROTOCOL
+        "${_loc}/wlr-foreign-toplevel-management-unstable-v1.xml"
+        MODE client-header EMIT_INTERFACE_TABLES
+        OUTPUT wayland-protocols/foreign_toplevel_management_client.hpp
+        TARGET ${target})
+
     # viewporter — every surface build (per-surface scaling; stable since wayland-protocols
     # 1.4, so present on Dunfell's 1.20). No shipped header -> emit tables.
     _ivi_wl_generate(PROTOCOL
