@@ -46,6 +46,7 @@ struct HideProbeCounters {
   std::atomic<uint64_t> gate_exec_at_close{0}; // executing at close (sum)
   std::atomic<uint64_t> show_to_first_present_ms{0}; // last measured
   std::atomic<uint64_t> show_armed_ns{0};  // steady_clock ns, 0=disarmed
+  std::atomic<uint64_t> first_swap_mark_armed{0}; // 1=emit HideMark around next swap
 };
 
 inline HideProbeCounters& ProbeCounters() {

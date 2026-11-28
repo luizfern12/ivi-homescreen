@@ -43,6 +43,7 @@
 #include "logging/logger.hpp"
 #include "logging/logging.h"
 #include "main_loop_waker.h"
+#include "diag/build_id.h"
 
 #if BUILD_CRASH_HANDLER
 #include "crash_handler/crash_handler.h"
@@ -195,6 +196,7 @@ int main(const int argc, char** argv) {
 #endif
 
   IHS_LOGGING_START("IHSC", "ivi-homescreen Flutter runtime");
+  ivi::diag::LogBuildIdentity();
 
 #if BUILD_BACKEND_WAYLAND_LEASED_DRM
   // --lease-list-connectors: ask the compositor what it will actually lease.
