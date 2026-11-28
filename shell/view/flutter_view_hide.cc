@@ -51,7 +51,7 @@ void FlutterView::HideAsync(std::function<void(HideResult)> cb) {
     std::string err; std::vector<ivi::ForeignToplevelClient::HandleInfo> handles;
     auto fr = ft.FindOwn(&err, &handles);
     if (fr != ivi::ForeignToplevelClient::FindResult::kOk) {
-      std::string code = (fr==ivi::ForeignToplevelClient::FindResult::kAmbiguous) ? "ambiguous" : "toplevel-not-found";
+      std::string code = (fr==ivi::ForeignToplevelClient::FindResult::kAmbiguous) ? "minimize-failed" : "toplevel-not-found";
       ihs::log::error("[Hide] view {}: FindOwn failed code={} err={} handles={}", m_index, code, err, handles.size());
       for (auto& h : handles) ihs::log::error("[Hide] handle app_id='{}' title='{}' min={}", h.app_id, h.title, h.minimized);
       asio::post(*GetPlatformTaskRunner()->GetStrandContext(), [this, reply, code, err]() mutable {
