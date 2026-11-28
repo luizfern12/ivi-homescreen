@@ -78,16 +78,9 @@ void HideMarkf(const std::string& msg) {
   std::fflush(stderr);
 }
 
-void LogHideOutcome(FlutterView* view, const bool ok) {
-  Backend* backend = view->GetBackend();
-  const bool parked = backend != nullptr && backend->IsVsyncParked();
-  ihs::log::info("[HideProbe] hide outcome ok={} parked={}", ok, parked);
-}
-
-void LogShowOutcome(FlutterView* view) {
-  Backend* backend = view->GetBackend();
-  const bool parked = backend != nullptr && backend->IsVsyncParked();
-  ihs::log::info("[HideProbe] show outcome parked={}", parked);
+void LogHideResult(const FlutterView::HideResult& hr) {
+  ihs::log::info("[HideProbe] hide-reply parked={} gate_timed_out={} minimized={} confirmed={} ms={}",
+                 hr.parked, hr.gate_timed_out, hr.minimized, hr.minimized_confirmed, hr.request_to_event_ms);
 }
 
 uint64_t NowMs() {
@@ -116,8 +109,7 @@ void DoShow(const std::shared_ptr<TaskRunner>& runner_sp, FlutterView* view,
                    NowMs());
     ArmShowToFirstPresent();
     view->Show();
-    LogShowOutcome(view);
-  });
+    });
 }
 
 // Counter summary; prints deltas since the previous line so a hidden stretch
@@ -197,6 +189,7 @@ struct StressRunner {
     ihs::log::info("[HideProbe] cycle {} Hide entry tid={}", k, static_cast<unsigned long long>(std::hash<std::thread::id>{}(std::this_thread::get_id())));
     ivi::diag::ProbeCounters().stress_cycle.store(static_cast<uint64_t>(k), std::memory_order_release);
     auto hr = view->HideWithResult();
+    LogHideResult(hr);
     const bool hide_ok = hr.parked;
     const uint64_t wait_ms = ProbeCounters().gate_wait_ms.load(std::memory_order_relaxed);
     const uint64_t exec = ProbeCounters().gate_exec_at_close.load(std::memory_order_relaxed);
@@ -336,28 +329,26 @@ void StartHideProbeIfEnabled(FlutterView* view, TaskRunner* runner) {
       // Hide()/Show() must run on the platform thread, like the channel.
       asio::post(*runner_sp->GetStrandContext(),
                  [view, runner_sp, hide_timer, hold_ms, show_on_signal]() {
-                   auto hr = view->HideWithResult();
-                   LogHideOutcome(view, hr.parked);
-                   if (show_on_signal) {
-                     ihs::log::info(
-                         "[HideProbe] hidden; waiting for SIGUSR1 to show");
-                     return;
-                   }
-                   hide_timer->expires_after(std::chrono::milliseconds(hold_ms));
-                   // Keep hide_timer alive in the show callback: without this,
-                   // the hide callback's closure (the only owner) is destroyed
-                   // after scheduling the wait, destroying the timer and
-                   // cancelling the pending show.
-                   hide_timer->async_wait(
-                       [view, runner_sp, hide_timer](const asio::error_code& ec2) {
-                         (void)hide_timer;
-                         if (ec2) {
-                           ihs::log::info("[HideProbe] show timer ended ec={}",
-                                          ec2.message());
-                           return;
-                         }
-                         DoShow(runner_sp, view, "timer");
-                       });
+                   view->HideAsync([view, runner_sp, hide_timer, hold_ms, show_on_signal](FlutterView::HideResult hr){
+                     LogHideResult(hr);
+                     if (!hr.parked) {
+                       ihs::log::info("[HideProbe] hide failed parked={} minimized={}", hr.parked, hr.minimized);
+                       return;
+                     }
+                     if (show_on_signal) {
+                       ihs::log::info("[HideProbe] hidden; waiting for SIGUSR1 to show");
+                       return;
+                     }
+                     hide_timer->expires_after(std::chrono::milliseconds(hold_ms));
+                     hide_timer->async_wait([view, runner_sp, hide_timer](const asio::error_code& ec2) {
+                       (void)hide_timer;
+                       if (ec2) {
+                         ihs::log::info("[HideProbe] show timer ended ec={}", ec2.message());
+                         return;
+                       }
+                       DoShow(runner_sp, view, "timer");
+                     });
+                   });
                  });
     });
   }
