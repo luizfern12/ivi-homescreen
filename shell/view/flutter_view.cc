@@ -572,6 +572,19 @@ FlutterView::HideResult FlutterView::HideWithResult() {
     ihs::log::info("[FlutterView] view {}: window hidden (vsync parked, gate_timed_out={})",
                    m_index, gate.timed_out);
   }
+  if (parked && ivi::diag::ProbeCountingEnabled()) {
+    const uint64_t cycle = ivi::diag::ProbeCounters().stress_cycle.load(std::memory_order_acquire);
+    if (std::getenv("SIGG_HIDE_MARK_STDERR") != nullptr &&
+        std::string_view(std::getenv("SIGG_HIDE_MARK_STDERR")) == "1") {
+      if (cycle > 0) {
+        std::fprintf(stderr, "[HideMark] cycle %llu hide-complete\n",
+                     static_cast<unsigned long long>(cycle));
+      } else {
+        std::fprintf(stderr, "[HideMark] hide-complete\n");
+      }
+      std::fflush(stderr);
+    }
+  }
   return {.parked = parked, .gate_timed_out = gate.timed_out};
 }
 
@@ -593,6 +606,20 @@ void FlutterView::Show() {
   if (ivi::diag::ProbeCountingEnabled()) {
     ihs::log::info("[HideProbe] view {}: Show() entry, reasons={:#x}", m_index,
                    m_suspend_reasons.Value());
+  }
+  if (ivi::diag::ProbeCountingEnabled()) {
+    const uint64_t cycle = ivi::diag::ProbeCounters().stress_cycle.load(std::memory_order_acquire);
+    if (std::getenv("SIGG_HIDE_MARK_STDERR") != nullptr &&
+        std::string_view(std::getenv("SIGG_HIDE_MARK_STDERR")) == "1") {
+      if (cycle > 0) {
+        std::fprintf(stderr, "[HideMark] cycle %llu show-call\n",
+                     static_cast<unsigned long long>(cycle));
+      } else {
+        std::fprintf(stderr, "[HideMark] show-call\n");
+      }
+      std::fflush(stderr);
+    }
+    ivi::diag::ProbeCounters().first_swap_mark_armed.store(1, std::memory_order_release);
   }
 
   // Step 2 ordering/coupling: open present gate whenever kAppHidden clears,

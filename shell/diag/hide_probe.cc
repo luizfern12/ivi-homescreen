@@ -80,9 +80,6 @@ void LogHideOutcome(FlutterView* view, const bool ok) {
   Backend* backend = view->GetBackend();
   const bool parked = backend != nullptr && backend->IsVsyncParked();
   ihs::log::info("[HideProbe] hide outcome ok={} parked={}", ok, parked);
-  if (ok) {
-    HideMark("[HideMark] hide-complete");
-  }
 }
 
 void LogShowOutcome(FlutterView* view) {
@@ -115,8 +112,6 @@ void DoShow(const std::shared_ptr<TaskRunner>& runner_sp, FlutterView* view,
   asio::post(*runner_sp->GetStrandContext(), [view, reason]() {
     ihs::log::info("[HideProbe] show on strand reason={} now_ms={}", reason,
                    NowMs());
-    HideMark("[HideMark] show-call");
-    ArmShowToFirstPresent();
     view->Show();
     LogShowOutcome(view);
   });
@@ -261,7 +256,6 @@ void StartHideProbeIfEnabled(FlutterView* view, TaskRunner* runner) {
         ihs::log::info(
             "[HideProbe] cycle {} hide-ok={} executing-at-close={} close-wait-ms={} timed-out={}",
             k, hide_ok, exec, wait_ms, gate_timeout_count > 0);
-        HideMarkf("[HideMark] cycle " + std::to_string(k) + " hide-complete");
         // Small random hold 0..500ms before show, then 0..500ms before next cycle.
         *rng = (*rng * 1664525u + 1013904223u);
         const int hold = static_cast<int>(*rng % 501u);
@@ -273,9 +267,9 @@ void StartHideProbeIfEnabled(FlutterView* view, TaskRunner* runner) {
           }
           asio::post(*runner_sp->GetStrandContext(), [view, runner_sp, hide_timer, stress_n, stress_state, rng, run_cycle, k]() mutable {
             ihs::log::info("[HideProbe] cycle {} show", k);
-            HideMarkf("[HideMark] cycle " + std::to_string(k) + " show-call");
-            ArmShowToFirstPresent();
+            ivi::diag::ProbeCounters().stress_cycle.store(static_cast<uint64_t>(k), std::memory_order_release);
             view->Show();
+            ivi::diag::ProbeCounters().stress_cycle.store(0, std::memory_order_release);
             ihs::log::info("[HideProbe] cycle {} done", k);
             *rng = (*rng * 1664525u + 1013904223u);
             const int gap = static_cast<int>(*rng % 501u);

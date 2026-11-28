@@ -47,6 +47,7 @@ struct HideProbeCounters {
   std::atomic<uint64_t> show_to_first_present_ms{0}; // last measured
   std::atomic<uint64_t> show_armed_ns{0};  // steady_clock ns, 0=disarmed
   std::atomic<uint64_t> first_swap_mark_armed{0}; // 1=emit HideMark around next swap
+  std::atomic<uint64_t> stress_cycle{0};   // current stress cycle for marks, 0=none
 };
 
 inline HideProbeCounters& ProbeCounters() {
