@@ -128,6 +128,19 @@ Display::Display(const bool enable_cursor,
     });
   }
 
+  // Foreign-toplevel initial sync (C.1): we are in Display ctor, before
+  // StartEvents()/reactor arm. One extra blocking roundtrip processes the
+  // manager's toplevel events and each handle's first done, so FindOwn is not
+  // blocked on a reactor sync callback. Safe here: same pattern as registry
+  // roundtrips above; no competing ArmWaylandRead yet.
+  if (foreign_toplevel_.bound()) {
+    wl_display_roundtrip(m_display);
+    foreign_toplevel_.MarkSynced();
+    IHS_DEBUG("[ForeignToplevel] initial roundtrip synced");
+  } else {
+    foreign_toplevel_.MarkSynced(); // not bound => no handles to wait for
+  }
+
   // Post-registry handshake (AGL roundtrips for agl_shell.bound_ok/bound_fail;
   // others are no-ops).
   for (auto& s : shells_) {
@@ -188,6 +201,7 @@ Display::~Display() {
   // Destroy the zwp_input_timestamps_v1 subscriptions + manager while the
   // display connection is still alive.
   input_timestamps_.Reset();
+  foreign_toplevel_.Reset();
 
   // The shells (xdg/agl/ivi/simple) own their protocol objects and tear them
   // down in their own destructors, invoked here while the connection is alive.
@@ -362,9 +376,10 @@ void Display::HandleGlobal(wl::CRegistry& reg,
   // each global is offered to at most one owner.
   else if (d->m_vsync.TryBindGlobal(registry, name, interface, version) ||
            d->input_timestamps_.TryBindGlobal(registry, name, interface,
-                                              version)) {
-    // Claimed by whichever provider returned true; the bind happened in the
-    // condition and there is nothing left for this branch to do.
+                                              version) ||
+           d->foreign_toplevel_.TryBindGlobal(registry, name, interface,
+                                               version)) {
+    // Claimed by whichever provider returned true; bind happened in condition.
   }
   // Everything else: offer the global to each compositor-protocol shell
   // (xdg/agl/ivi/simple); the first that claims it wins.
@@ -1738,4 +1753,10 @@ void Display::wayland_event_mask_update(
   if (!ignore_wayland_events.empty()) {
     wayland_event_mask_print(mask);
   }
+}
+
+void Display::FlushRequests() {
+  // D: reactor handlers do not auto-flush; ArmWaylandRead/PollEvents flush
+  // around read/dispatch waits. Explicit flush after minimize/restore requests.
+  if (m_display) wl_display_flush(m_display);
 }

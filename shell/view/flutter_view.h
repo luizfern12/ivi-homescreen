@@ -309,26 +309,25 @@ class FlutterView {
   struct HideResult {
     bool parked{false};
     bool gate_timed_out{false};
+    bool minimized{false};
+    bool minimized_confirmed{false};
+    uint64_t request_to_event_ms{0};
+    std::string error_code;
+    std::string error_message;
   };
 
-  /**
-   * @brief Hide the window: park frame production for the app-hidden reason.
-   *
-   * Checks Backend::CanParkVsync() before changing state. Closes present gate
-   * after parking vsync; on close timeout gate remains closed and presents are
-   * skipped until Show(). hide/show supported on Wayland EGL only.
-   */
+  enum class WindowHideState { kVisible, kHiding, kHidden, kShowing };
+
   [[nodiscard]] HideResult HideWithResult();
 
-  [[nodiscard]] bool Hide() { return HideWithResult().parked; }
+  void HideAsync(std::function<void(HideResult)> cb);
+  void ShowAsync(std::function<void(bool restored, bool activated, bool unconfirmed,
+                                    std::string err)> cb);
+  [[nodiscard]] WindowHideState GetWindowHideState() const {
+    return hide_state_.load(std::memory_order_acquire);
+  }
 
-  /**
-   * @brief Undo Hide() and request one frame for the restored surface.
-   *
-   * Clears app-hidden regardless of other suspend reasons. Opens present gate
-   * on Show(); only Hide() closes it. If another reason still holds the view
-   * parked, it stays parked until that reason clears.
-   */
+  /** Restore window: opens gate, clears app-hidden, schedules frame. */
   void Show();
 
   /// True while the app-hidden reason is set (regardless of other reasons).
@@ -545,6 +544,8 @@ class FlutterView {
   // Platform views in and out of the scene, frame by frame; a view that
   // leaves it is suspended on its own, parked view or not.
   PlatformViewScene m_platform_view_scene;
+
+  std::atomic<WindowHideState> hide_state_{WindowHideState::kVisible};
 
   // Temporary owner of FlutterDesktopEngineState between FlutterView
   // construction (where engine_state is allocated and populated) and

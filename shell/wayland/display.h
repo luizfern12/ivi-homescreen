@@ -35,6 +35,8 @@
 #include "asio/io_context.hpp"
 #include "asio/posix/stream_descriptor.hpp"
 
+#include "foreign_toplevel_client.h"
+
 // Core Wayland C++ proxies (wayland::client::CWlKeyboard) and the header-only
 // CRTP keyboard handler. wayland_client.hpp (generated from wayland.xml) must
 // precede <wl/seat.hpp>, which supplies the wl_seat/wl_keyboard wl_iface()
@@ -426,6 +428,12 @@ class Display : public IDisplay,
   // back to integer wl_surface.set_buffer_scale.
   [[nodiscard]] bool HasViewporter() const { return m_viewporter != nullptr; }
 
+  [[nodiscard]] asio::io_context* GetIoContext() const { return ioc_; }
+  [[nodiscard]] ivi::ForeignToplevelClient& foreign_toplevel() { return foreign_toplevel_; }
+  [[nodiscard]] const ivi::ForeignToplevelClient& foreign_toplevel() const { return foreign_toplevel_; }
+  [[nodiscard]] wl_seat* GetKeyboardSeat() const { return m_keyboard_seat ? m_keyboard_seat : (m_pointer_seat ? m_pointer_seat : m_touch_seat); }
+  void FlushRequests();
+
   // Create a wp_viewport for @p surface, or nullptr when the compositor
   // does not advertise wp_viewporter.
   [[nodiscard]] wl_proxy* CreateViewport(struct wl_surface* surface) const;
@@ -626,6 +634,7 @@ class Display : public IDisplay,
   // absent global -> Take*() returns 0 -> arrival-time stamping, the
   // historical behavior.
   ivi::InputTimestamps input_timestamps_;
+  ivi::ForeignToplevelClient foreign_toplevel_;
 
   /**
    * @brief Hide the pointer. Needs m_pointer.wl_pointer.

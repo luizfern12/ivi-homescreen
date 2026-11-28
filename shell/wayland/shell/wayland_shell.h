@@ -29,6 +29,8 @@ struct wl_surface;
 struct wl_output;
 struct wl_display;
 
+class Display;  // global namespace; pointer-only to avoid include cycle
+
 namespace ivi {
 
 /**
@@ -192,8 +194,12 @@ class WaylandShell {
       std::string_view selection,
       bool wants_agl_extension);
 
+  void set_display(::Display* display) { display_ = display; }
+  [[nodiscard]] ::Display* display() const { return display_; }
+
  protected:
   WaylandShell() = default;
+  ::Display* display_ = nullptr;
 };
 
 /**

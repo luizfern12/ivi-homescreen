@@ -92,18 +92,37 @@ class WindowHandlerPlugin final : public flutter::Plugin {
 
     const std::string& method = call.method_name();
     if (method == "hide") {
-      const auto hide = view_->HideWithResult();
-      if (!hide.parked) {
-        result->Error(
-            "not-parked",
-            "vsync parking is unavailable on this display, so the window "
-            "would stay visible and keep painting");
-        return;
-      }
-      result->Success(flutter::EncodableValue(ParkedState(hide.gate_timed_out)));
+      auto* view = view_;
+      auto res = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(std::move(result));
+      view->HideAsync([res, view](FlutterView::HideResult hr) mutable {
+        if (!hr.parked || !hr.error_code.empty()) {
+          res->Error(hr.error_code.empty() ? "minimize-failed" : hr.error_code,
+                     hr.error_message.empty() ? "hide failed" : hr.error_message);
+          return;
+        }
+        flutter::EncodableMap map;
+        Backend* backend = view->GetBackend();
+        map[flutter::EncodableValue("parked")] = flutter::EncodableValue(backend && backend->IsVsyncParked());
+        map[flutter::EncodableValue("gate_timed_out")] = flutter::EncodableValue(hr.gate_timed_out);
+        map[flutter::EncodableValue("minimized")] = flutter::EncodableValue(hr.minimized);
+        map[flutter::EncodableValue("minimized_confirmed")] = flutter::EncodableValue(hr.minimized_confirmed);
+        map[flutter::EncodableValue("request_to_event_ms")] = flutter::EncodableValue(static_cast<int64_t>(hr.request_to_event_ms));
+        res->Success(flutter::EncodableValue(std::move(map)));
+      });
     } else if (method == "show") {
-      view_->Show();
-      result->Success(flutter::EncodableValue(ParkedState(false)));
+      auto* view = view_;
+      auto res = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(std::move(result));
+      view->ShowAsync([res, view](bool restored, bool activated, bool unconfirmed, std::string err) mutable {
+        flutter::EncodableMap map;
+        Backend* backend = view->GetBackend();
+        map[flutter::EncodableValue("parked")] = flutter::EncodableValue(backend && backend->IsVsyncParked());
+        map[flutter::EncodableValue("gate_timed_out")] = flutter::EncodableValue(false);
+        map[flutter::EncodableValue("restored")] = flutter::EncodableValue(restored);
+        map[flutter::EncodableValue("activated")] = flutter::EncodableValue(activated);
+        map[flutter::EncodableValue("unconfirmed")] = flutter::EncodableValue(unconfirmed);
+        if (!err.empty()) map[flutter::EncodableValue("error")] = flutter::EncodableValue(err);
+        res->Success(flutter::EncodableValue(std::move(map)));
+      });
     } else {
       result->NotImplemented();
     }

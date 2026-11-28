@@ -48,6 +48,7 @@ add_executable(${PROJECT_NAME}
         vsync/consumer_paced_vsync.cc
         timer.cc
         view/flutter_view.cc
+        view/flutter_view_hide.cc
         view/platform_view_scene.cc
         watchdog/watchdog.cc
         watchdog/stats.cc
@@ -90,6 +91,10 @@ if (BUILD_BACKEND_WAYLAND_EGL OR BUILD_BACKEND_WAYLAND_VULKAN)
             vsync/wayland_vsync_provider.cc
             # zwp_input_timestamps_v1 provider (scanner input-timestamps C++).
             wayland/input_timestamps.cc
+            # zwlr_foreign_toplevel_manager_v1 (visual hide minimize/restore).
+            wayland/foreign_toplevel_client.cc
+            wayland/foreign_toplevel_client_ops.cc
+            wayland/foreign_toplevel_client_confirm.cc
     )
     if (ENABLE_XDG_CLIENT OR ENABLE_AGL_SHELL_CLIENT)
         target_sources(${PROJECT_NAME} PRIVATE wayland/shell/xdg_shell.cc)

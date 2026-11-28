@@ -86,6 +86,7 @@ extern void PluginsApiRegisterPlugins(FlutterDesktopEngineRef engine);
 
 #if BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN
 #include "wayland/display.h"
+#include "wayland/foreign_toplevel_client.h"
 #include "wayland/window.h"
 #endif
 
@@ -527,62 +528,33 @@ void FlutterView::Resume() {
 }
 
 FlutterView::HideResult FlutterView::HideWithResult() {
-  // The whole check happens before any state changes, so a failed hide is
-  // side-effect free. Parking first and discovering it did nothing would mean
-  // either saying "parked" (false) or rolling the reason back after having
-  // already changed the view's state and told the plugins.
   if (m_backend == nullptr || !m_backend->CanParkVsync()) {
-    ihs::log::warn(
-        "[FlutterView] view {}: hide refused; this backend cannot park vsync "
-        "(no usable wp_presentation, or IVI_WL_VSYNC=0), so the window would "
-        "stay visible and keep painting",
-        m_index);
-    return {.parked = false, .gate_timed_out = false};
+    ihs::log::warn("[FlutterView] view {}: hide refused; backend cannot park vsync", m_index);
+    return {.parked = false, .gate_timed_out = false, .error_code = "not-parked"};
   }
-
-  // Step 2 present gate: park vsync first so no new batons arrive, then close
-  // the gate. Closing waits for in-flight presents (raster thread) to drain
-  // with a timeout. It must not block the raster thread; the gate only waits
-  // on a condition variable while TryEnter/Exit take a short mutex. This is
-  // called from platform thread (window channel). No lock held here is taken
-  // by present paths.
   SetReason(ivi::SuspendReasons::kAppHidden, true);
-
   const auto gate = m_backend->ClosePresentGate();
   if (gate.timed_out) {
-    ihs::log::warn(
-        "[FlutterView] view {}: hide present gate close timed out after {} ms "
-        "(executing_at_close={}); gate remains closed, presents will be "
-        "skipped until show",
-        m_index, gate.wait_ms, gate.executing_at_close);
+    ihs::log::warn("[FlutterView] view {}: hide gate timed out {} ms executing_at_close={}",
+                   m_index, gate.wait_ms, gate.executing_at_close);
   } else {
-    ihs::log::info(
-        "[FlutterView] view {}: hide present gate closed (executing_at_close={}, "
-        "wait_ms={})",
-        m_index, gate.executing_at_close, gate.wait_ms);
+    ihs::log::info("[FlutterView] view {}: hide gate closed executing_at_close={} wait_ms={}",
+                   m_index, gate.executing_at_close, gate.wait_ms);
   }
-
   const bool parked = m_backend->IsVsyncParked();
   if (!parked) {
-    ihs::log::error(
-        "[FlutterView] view {}: hide set the app-hidden reason but vsync is "
-        "not parked; the reason stays set and Show() must clear it",
-        m_index);
+    ihs::log::error("[FlutterView] view {}: hide set app-hidden but vsync not parked", m_index);
   } else {
     ihs::log::info("[FlutterView] view {}: window hidden (vsync parked, gate_timed_out={})",
                    m_index, gate.timed_out);
-  }
-  if (parked && ivi::diag::ProbeCountingEnabled()) {
-    const uint64_t cycle = ivi::diag::ProbeCounters().stress_cycle.load(std::memory_order_acquire);
-    if (std::getenv("SIGG_HIDE_MARK_STDERR") != nullptr &&
-        std::string_view(std::getenv("SIGG_HIDE_MARK_STDERR")) == "1") {
-      if (cycle > 0) {
-        std::fprintf(stderr, "[HideMark] cycle %llu hide-complete\n",
-                     static_cast<unsigned long long>(cycle));
-      } else {
-        std::fprintf(stderr, "[HideMark] hide-complete\n");
+    if (ivi::diag::ProbeCountingEnabled()) {
+      const uint64_t cycle = ivi::diag::ProbeCounters().stress_cycle.load(std::memory_order_acquire);
+      const char* mark = std::getenv("SIGG_HIDE_MARK_STDERR");
+      if (mark && std::string_view(mark) == "1") {
+        if (cycle > 0) std::fprintf(stderr, "[HideMark] cycle %llu hide-complete\n", static_cast<unsigned long long>(cycle));
+        else std::fprintf(stderr, "[HideMark] hide-complete\n");
+        std::fflush(stderr);
       }
-      std::fflush(stderr);
     }
   }
   return {.parked = parked, .gate_timed_out = gate.timed_out};

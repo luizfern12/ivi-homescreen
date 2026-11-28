@@ -196,7 +196,8 @@ struct StressRunner {
     if (k > n) { ihs::log::info("[HideProbe] stress complete cycles={}", n); return; }
     ihs::log::info("[HideProbe] cycle {} Hide entry tid={}", k, static_cast<unsigned long long>(std::hash<std::thread::id>{}(std::this_thread::get_id())));
     ivi::diag::ProbeCounters().stress_cycle.store(static_cast<uint64_t>(k), std::memory_order_release);
-    const bool hide_ok = view->Hide();
+    auto hr = view->HideWithResult();
+    const bool hide_ok = hr.parked;
     const uint64_t wait_ms = ProbeCounters().gate_wait_ms.load(std::memory_order_relaxed);
     const uint64_t exec = ProbeCounters().gate_exec_at_close.load(std::memory_order_relaxed);
     const uint64_t gate_to = ProbeCounters().gate_timeout.load(std::memory_order_relaxed);
@@ -335,7 +336,8 @@ void StartHideProbeIfEnabled(FlutterView* view, TaskRunner* runner) {
       // Hide()/Show() must run on the platform thread, like the channel.
       asio::post(*runner_sp->GetStrandContext(),
                  [view, runner_sp, hide_timer, hold_ms, show_on_signal]() {
-                   LogHideOutcome(view, view->Hide());
+                   auto hr = view->HideWithResult();
+                   LogHideOutcome(view, hr.parked);
                    if (show_on_signal) {
                      ihs::log::info(
                          "[HideProbe] hidden; waiting for SIGUSR1 to show");

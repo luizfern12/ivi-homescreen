@@ -24,6 +24,7 @@
 #include <wl/proxy_impl.hpp>      // wl::construct
 
 #include "logging/logging.h"
+#include "wayland/display.h"
 
 namespace ivi {
 
@@ -61,8 +62,9 @@ class XdgShellSurface final : public ShellSurface {
  public:
   XdgShellSurface(wl::XdgWmBaseHandler& wm_base,
                   wl_surface* surface,
-                  WindowConfig config)
-      : config_(std::move(config)) {
+                  WindowConfig config,
+                  Display* shell_display = nullptr)
+      : config_(std::move(config)), shell_display_(shell_display) {
     auto* surface_proxy = reinterpret_cast<wl_proxy*>(surface);
 
     if (!wl::SetupHandler(
@@ -87,6 +89,7 @@ class XdgShellSurface final : public ShellSurface {
 
     xdg_toplevel_.Get()->SetAppId(config_.app_id.c_str());
     xdg_toplevel_.Get()->SetTitle(config_.app_id.c_str());
+    if (shell_display_) shell_display_->foreign_toplevel().set_app_id(config_.app_id);
     if (config_.fullscreen) {
       SetFullscreen(config_.output);
     }
@@ -154,6 +157,7 @@ class XdgShellSurface final : public ShellSurface {
   WindowConfig config_;
   wl::WlPtr<wl::XdgSurfaceHandler<XdgShellSurface>> xdg_surface_;
   wl::WlPtr<XdgToplevelHandler> xdg_toplevel_;
+  Display* shell_display_ = nullptr;
 };
 
 void XdgToplevelHandler::OnConfigure(int32_t w, int32_t h, wl_array* states) {
@@ -196,7 +200,7 @@ std::unique_ptr<ShellSurface> XdgShell::CreateSurface(
     return nullptr;
   }
   return std::make_unique<XdgShellSurface>(*xdg_wm_base_.Get(), surface,
-                                           config);
+                                           config, display_);
 }
 
 }  // namespace ivi

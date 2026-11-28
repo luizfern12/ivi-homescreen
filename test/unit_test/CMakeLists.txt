@@ -379,3 +379,5 @@ if (BUILD_ACCESSIBILITY)
         add_subdirectory(accesskit_consumer-test)
     endif ()
 endif ()
+
+add_subdirectory(foreign_toplevel-test)
