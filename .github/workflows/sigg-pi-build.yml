@@ -1,0 +1,138 @@
+name: sigg-pi-build
+
+on:
+  push:
+    branches: [sigg-hide-v2]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-aarch64-pi:
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: debian:trixie
+    timeout-minutes: 120
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install git for checkout
+        run: |
+          set -euxo pipefail
+          apt-get update -y
+          apt-get install -y --no-install-recommends ca-certificates git
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          set -euxo pipefail
+          apt-get update -y
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3 \
+            binutils file curl xz-utils \
+            libwayland-dev wayland-protocols libxkbcommon-dev \
+            mesa-common-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libdrm-dev libgbm-dev libinput-dev libudev-dev libseat-dev \
+            libpugixml-dev libglib2.0-dev libcurl4-openssl-dev libssl-dev \
+            libsystemd-dev libffi-dev zlib1g-dev
+
+      - name: Mark git safe
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Configure (fresh)
+        run: |
+          set -euxo pipefail
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          DESCRIBE="$(git describe --always --dirty)"
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+          echo "DESCRIBE=$DESCRIBE" >> "$GITHUB_ENV"
+          echo "git rev-parse --short HEAD: $SHORT_SHA"
+          echo "git describe --always --dirty: $DESCRIBE"
+          rm -rf build-ci-aarch64
+          cmake -S . -B build-ci-aarch64 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_BACKEND_WAYLAND_EGL=ON \
+            -DBUILD_BACKEND_WAYLAND_VULKAN=OFF \
+            -DBUILD_BACKEND_DRM_KMS_EGL=OFF \
+            -DBUILD_BACKEND_DRM_KMS_VULKAN=OFF \
+            -DBUILD_BACKEND_SOFTWARE=OFF \
+            -DBUILD_UNIT_TESTS=OFF \
+            -DBUILD_WATCHDOG=ON \
+            -DENABLE_LTO=OFF \
+            -DCMAKE_INSTALL_PREFIX=/usr/local
+
+      - name: Build homescreen
+        run: |
+          set -euxo pipefail
+          ninja -C build-ci-aarch64 homescreen -j"$(nproc)"
+
+      - name: Verify embedded build identity and gate markers
+        run: |
+          set -euxo pipefail
+          BIN=build-ci-aarch64/shell/homescreen
+          test -x "$BIN"
+          echo "== [Build] lines =="
+          strings "$BIN" | grep -E '\[Build\]' | head -5 || true
+          echo "== gate marker count =="
+          COUNT="$(strings "$BIN" | grep -cE 'gate-only|gate_skipped|HideMark|\[Build\]|gate_timed_out' || true)"
+          echo "COUNT=$COUNT"
+          test "$COUNT" -gt 0
+          echo "== sha check =="
+          strings "$BIN" | grep -F "$SHORT_SHA" | head -5
+          strings "$BIN" | grep -F "$SHORT_SHA" >/dev/null
+
+      - name: Package
+        run: |
+          set -euxo pipefail
+          OUT="ivi-step2-${SHORT_SHA}.tar.gz"
+          SHA="${OUT}.sha256"
+          tar -czf "$OUT" -C build-ci-aarch64/shell homescreen -C lib libihs_shared.so libihs_shared.so.1 libihs_shared.so.1.0.0
+          sha256sum "$OUT" | tee "$SHA"
+          echo "ART_TAR=$OUT" >> "$GITHUB_ENV"
+          echo "ART_SHA=$SHA" >> "$GITHUB_ENV"
+          echo "TAG=sigg-${SHORT_SHA}" >> "$GITHUB_ENV"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ivi-step2-${{ env.SHORT_SHA }}
+          path: |
+            ${{ env.ART_TAR }}
+            ${{ env.ART_SHA }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Install GitHub CLI
+        run: |
+          set -euxo pipefail
+          apt-get update -y
+          apt-get install -y --no-install-recommends gh || {
+            curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+              -o /usr/share/keyrings/githubcli-archive-keyring.gpg
+            chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg
+            echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+              > /etc/apt/sources.list.d/github-cli.list
+            apt-get update -y
+            apt-get install -y --no-install-recommends gh
+          }
+
+      - name: Create prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ART_TAR" "$ART_SHA" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "$ART_TAR" "$ART_SHA" \
+              --repo "$GITHUB_REPOSITORY" \
+              --prerelease \
+              --title "sigg step2 ${SHORT_SHA}" \
+              --notes "Automated Step 2 aarch64 Pi binary for ${SHORT_SHA} (${DESCRIBE})."
+          fi
