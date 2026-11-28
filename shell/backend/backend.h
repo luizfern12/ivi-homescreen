@@ -22,6 +22,7 @@
 #include <optional>
 #include <string>
 
+#include "backend/present_gate.h"
 #include "config/common.h"
 #include "configuration/configuration.h"
 #include "profiling/motion_to_photon.h"
@@ -423,6 +424,18 @@ class Backend {
    */
   [[nodiscard]] virtual bool IsVsyncParked() const { return false; }
 
+  /// Present gate: blocks buffer attach/swap/commit while hidden. Close() waits
+  /// for in-flight raster presents (timeout keeps gate closed). Open() is
+  /// called before unparking. hide/show supported on Wayland EGL only.
+  backend::PresentGate::CloseResult ClosePresentGate() {
+    return present_gate_.Close();
+  }
+  void OpenPresentGate() { present_gate_.Open(); }
+  [[nodiscard]] backend::PresentGate& GetPresentGate() { return present_gate_; }
+  [[nodiscard]] const backend::PresentGate& GetPresentGate() const {
+    return present_gate_;
+  }
+
   /**
    * @brief Release the backend's GPU / windowing-system resources (render
    * surface, native window, GL contexts, display connection).
@@ -510,6 +523,10 @@ class Backend {
   ihs::hud::HudConfig hud_config_{};
   bool hud_config_enable_{false};
 #endif
+
+ protected:
+  // Present gate: close on hide, open before show. See PresentGate docs.
+  backend::PresentGate present_gate_;
 
  private:
   // Raster thread writes it before a present and reads it during one; atomic

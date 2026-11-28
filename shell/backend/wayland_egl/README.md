@@ -19,6 +19,8 @@ compositor-mediated vsync path in particular.
 | Motion-to-photon profiling | Opt-in | `IVI_M2P_PROFILE` / `IVI_PROFILE` |
 | EGL share-context export to plugins (`GetEglContext`) | Built-in | Always |
 
+hide/show supported on Wayland EGL only.
+
 ---
 
 ## Architecture
