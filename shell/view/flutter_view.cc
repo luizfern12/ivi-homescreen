@@ -285,6 +285,8 @@ FlutterView::FlutterView(Configuration::Config config,
         m_config.view.activation_area_width,
         m_config.view.activation_area_height, m_backend.get(),
         m_config.view.ivi_surface_id.value_or(0), this);
+    if (wl->foreign_toplevel().app_id().empty())
+      wl->foreign_toplevel().set_app_id(m_config.app_id);
   }
 #endif
 

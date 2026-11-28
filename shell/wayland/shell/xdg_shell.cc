@@ -89,7 +89,10 @@ class XdgShellSurface final : public ShellSurface {
 
     xdg_toplevel_.Get()->SetAppId(config_.app_id.c_str());
     xdg_toplevel_.Get()->SetTitle(config_.app_id.c_str());
-    if (shell_display_) shell_display_->foreign_toplevel().set_app_id(config_.app_id);
+    if (shell_display_) {
+      shell_display_->foreign_toplevel().set_app_id(config_.app_id);
+      ihs::log::info("[ForeignToplevel] set app_id='{}'", config_.app_id);
+    }
     if (config_.fullscreen) {
       SetFullscreen(config_.output);
     }

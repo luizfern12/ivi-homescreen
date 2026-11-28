@@ -133,10 +133,11 @@ Display::Display(const bool enable_cursor,
   // manager's toplevel events and each handle's first done, so FindOwn is not
   // blocked on a reactor sync callback. Safe here: same pattern as registry
   // roundtrips above; no competing ArmWaylandRead yet.
+  ihs::log::info("[ForeignToplevel] manager bound={} app_id='{}'", foreign_toplevel_.bound(), foreign_toplevel_.app_id());
   if (foreign_toplevel_.bound()) {
     wl_display_roundtrip(m_display);
     foreign_toplevel_.MarkSynced();
-    IHS_DEBUG("[ForeignToplevel] initial roundtrip synced");
+    ihs::log::info("[ForeignToplevel] initial roundtrip synced handles={}", foreign_toplevel_.SnapshotHandles().size());
   } else {
     foreign_toplevel_.MarkSynced(); // not bound => no handles to wait for
   }

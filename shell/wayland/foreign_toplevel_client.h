@@ -32,6 +32,7 @@ class ForeignToplevelClient {
 
   bool TryBindGlobal(wl_registry* registry, uint32_t name, std::string_view interface, uint32_t version);
   void set_app_id(std::string_view app_id);
+  std::string app_id() const { std::lock_guard<std::mutex> l(mu_); return app_id_; }
   bool bound() const { return manager_.Get() != nullptr; }
   bool synced() const { std::lock_guard<std::mutex> l(mu_); return synced_; }
   void MarkSynced(); // reactor thread, after initial toplevel/done pass
