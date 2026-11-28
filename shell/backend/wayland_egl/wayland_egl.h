@@ -18,6 +18,8 @@
 
 #include <array>
 #include <atomic>
+#include <cstdlib>
+#include <string_view>
 #include <cstdint>
 #include <ctime>
 #include <functional>
@@ -66,6 +68,12 @@ class WaylandEglBackend : public Egl, public Backend {
   // Maximum damage history - for triple buffering we need to store damage for
   // last two frames.
   static constexpr int kMaxHistorySize = 10;
+  // Buffer age fallback / swapchain depth assumption: when EGL_EXT_buffer_age
+  // is unavailable populate_existing_damage assumes age 4. We invalidate
+  // history for kDamageInvalidatePresents presents after a skipped-present
+  // gate reopen so every back buffer sees full existing damage before history
+  // is trusted again.
+  static constexpr int kDamageInvalidatePresents = 4;
 
   // @p shell_display is the @c Display owning the wp_presentation global.
   // May be nullptr (e.g., for tests that don't construct a Display); the
@@ -93,6 +101,29 @@ class WaylandEglBackend : public Egl, public Backend {
   // GlHud is complete; also tears the HUD down with the GL context current,
   // and closes the render node opened for platform-view allocation.
   ~WaylandEglBackend() override;
+
+  /// Called when a present is skipped by the hide/show gate. Marks damage
+  /// history as untrusted until invalidated after reopen.
+  void MarkPresentSkippedByGate() {
+    m_skipped_since_open.store(true, std::memory_order_release);
+  }
+
+  /// If presents were skipped since gate open, invalidate damage history so the
+  /// next kDamageInvalidatePresents presents report full-surface existing
+  /// damage. No-op when no frame was skipped or when disabled by
+  /// SIGG_DISABLE_DAMAGE_INVALIDATE=1 (diag/A-B testing).
+  void InvalidateDamageHistoryIfSkipped() {
+    if (!m_skipped_since_open.exchange(false, std::memory_order_acq_rel)) {
+      return;
+    }
+    const char* disable = std::getenv("SIGG_DISABLE_DAMAGE_INVALIDATE");
+    if (disable != nullptr && std::string_view(disable) == "1") {
+      return;
+    }
+    m_damage_history.clear();
+    m_damage_invalidate_remaining.store(kDamageInvalidatePresents,
+                                        std::memory_order_release);
+  }
 
   /**
    * @brief Resize Flutter engine Window size
@@ -306,6 +337,11 @@ class WaylandEglBackend : public Egl, public Backend {
   // Keeps track of the most recent frame damages so that existing damage can
   // be easily computed.
   std::list<FlutterRect> m_damage_history{};
+
+  // Step 2 hide/show: set when a present was skipped by the gate; consumed on
+  // Show() reopen to invalidate damage history for kDamageInvalidatePresents.
+  std::atomic<bool> m_skipped_since_open{false};
+  std::atomic<int> m_damage_invalidate_remaining{0};
 
   /**
    * @brief Auxiliary function to union the damage regions comprised by two

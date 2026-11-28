@@ -602,6 +602,14 @@ void FlutterView::Show() {
   // SetReason below will not unpark and we return; gate is open and ready for
   // the eventual Resume().
   if (m_backend != nullptr) {
+    // If any present was skipped while gate was closed, invalidate EGL damage
+    // history so post-show frames report full existing damage until buffers
+    // are refreshed. No-op on backends without this behavior.
+#if BUILD_BACKEND_WAYLAND_EGL
+    if (auto* egl = dynamic_cast<WaylandEglBackend*>(m_backend.get())) {
+      egl->InvalidateDamageHistoryIfSkipped();
+    }
+#endif
     m_backend->OpenPresentGate();
     ihs::log::info("[FlutterView] view {}: present gate opened on Show()",
                    m_index);

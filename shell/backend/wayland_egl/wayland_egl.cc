@@ -376,6 +376,7 @@ FlutterRendererConfig WaylandEglBackend::GetRenderConfig() {
     // committing, or requesting feedback.
     backend::PresentGate::ScopedPresent gate(b->GetPresentGate());
     if (!gate.entered()) {
+      b->MarkPresentSkippedByGate();
       b->presentation_->Discard();
       if (ivi::diag::ProbeCountingEnabled()) {
         ivi::diag::ProbeCounters().gate_skipped.fetch_add(
@@ -439,9 +440,33 @@ FlutterRendererConfig WaylandEglBackend::GetRenderConfig() {
     if (profile_enabled) {
       b->RecordSwapDuration(LibFlutterEngine->GetCurrentTime() - t0);
     }
-    if (result && ivi::diag::ProbeCountingEnabled()) {
-      // DIAGNOSTICS ONLY (drop this commit): a swap means a commit attempt.
-      ivi::diag::ProbeCounters().swaps.fetch_add(1, std::memory_order_relaxed);
+    if (result) {
+      int remaining = b->m_damage_invalidate_remaining.load(std::memory_order_acquire);
+      while (remaining > 0 &&
+             !b->m_damage_invalidate_remaining.compare_exchange_weak(
+                 remaining, remaining - 1, std::memory_order_acq_rel,
+                 std::memory_order_acquire)) {
+      }
+      if (ivi::diag::ProbeCountingEnabled()) {
+        // DIAGNOSTICS ONLY (drop this commit): a swap means a commit attempt.
+        ivi::diag::ProbeCounters().swaps.fetch_add(1, std::memory_order_relaxed);
+        const uint64_t armed =
+            ivi::diag::ProbeCounters().show_armed_ns.load(std::memory_order_acquire);
+        if (armed != 0) {
+          uint64_t expected = armed;
+          if (ivi::diag::ProbeCounters().show_armed_ns.compare_exchange_strong(
+                  expected, 0, std::memory_order_acq_rel)) {
+            const auto now = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
+            const uint64_t ms = (now - armed) / 1000000ULL;
+            ivi::diag::ProbeCounters().show_to_first_present_ms.store(
+                ms, std::memory_order_relaxed);
+            ihs::log::info("[HideProbe] show->first-present ms={}", ms);
+          }
+        }
+      }
     }
     return result;
   };
@@ -466,6 +491,14 @@ FlutterRendererConfig WaylandEglBackend::GetRenderConfig() {
     // surface as existing damage so the engine repaints the full frame rather
     // than clipping against buffer-age history the presented buffer never kept.
     if (!b->m_partial_repaint_enabled) {
+      return;
+    }
+
+    // After a hide/show gate skip, damage history may be missing the skipped
+    // frame. Report full-surface existing damage until every back buffer has
+    // been presented at least once (kDamageInvalidatePresents = 4, matching the
+    // age-4 fallback / typical <=4 swapchain depth assumption).
+    if (b->m_damage_invalidate_remaining.load(std::memory_order_acquire) > 0) {
       return;
     }
 
@@ -1175,6 +1208,7 @@ bool WaylandEglBackend::PresentLayers(const FlutterLayer** layers,
   // previous frame bookkeeping only; no new feedback is requested.
   backend::PresentGate::ScopedPresent gate(GetPresentGate());
   if (!gate.entered()) {
+    MarkPresentSkippedByGate();
     presentation_->Discard();
     if (ivi::diag::ProbeCountingEnabled()) {
       ivi::diag::ProbeCounters().gate_skipped.fetch_add(
