@@ -107,6 +107,8 @@ class WindowHandlerPlugin final : public flutter::Plugin {
         map[flutter::EncodableValue("minimized")] = flutter::EncodableValue(hr.minimized);
         map[flutter::EncodableValue("minimized_confirmed")] = flutter::EncodableValue(hr.minimized_confirmed);
         map[flutter::EncodableValue("request_to_event_ms")] = flutter::EncodableValue(static_cast<int64_t>(hr.request_to_event_ms));
+        ihs::log::info("[WindowChannel] hide reply parked={} gate_timed_out={} minimized={} confirmed={} ms={}",
+                       hr.parked, hr.gate_timed_out, hr.minimized, hr.minimized_confirmed, hr.request_to_event_ms);
         res->Success(flutter::EncodableValue(std::move(map)));
       });
     } else if (method == "show") {
@@ -121,6 +123,8 @@ class WindowHandlerPlugin final : public flutter::Plugin {
         map[flutter::EncodableValue("activated")] = flutter::EncodableValue(activated);
         map[flutter::EncodableValue("unconfirmed")] = flutter::EncodableValue(unconfirmed);
         if (!err.empty()) map[flutter::EncodableValue("error")] = flutter::EncodableValue(err);
+        ihs::log::info("[WindowChannel] show reply restored={} activated={} unconfirmed={} err={}",
+                       restored, activated, unconfirmed, err);
         res->Success(flutter::EncodableValue(std::move(map)));
       });
     } else {
