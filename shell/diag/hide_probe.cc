@@ -39,6 +39,10 @@
 #include "logging/logging.h"
 #include "task_runner.h"
 #include "view/flutter_view.h"
+#if !defined(UNIT_TEST) && (BUILD_BACKEND_WAYLAND_EGL || BUILD_BACKEND_WAYLAND_VULKAN)
+#include "wayland/display.h"
+#include "wayland/foreign_toplevel_client.h"
+#endif
 
 namespace ivi::diag {
 namespace {
@@ -103,13 +107,15 @@ void DoShow(const std::shared_ptr<TaskRunner>& runner_sp, FlutterView* view,
             const char* reason) {
   ihs::log::info("[HideProbe] show firing reason={} now_ms={}", reason,
                  NowMs());
-  // Show() must run on the platform thread, like the channel.
   asio::post(*runner_sp->GetStrandContext(), [view, reason]() {
     ihs::log::info("[HideProbe] show on strand reason={} now_ms={}", reason,
                    NowMs());
     ArmShowToFirstPresent();
-    view->Show();
+    view->ShowAsync([](bool restored, bool activated, bool unconfirmed, std::string err){
+      ihs::log::info("[HideProbe] show-reply restored={} activated={} unconfirmed={} err={}",
+                     restored, activated, unconfirmed, err);
     });
+  });
 }
 
 // Counter summary; prints deltas since the previous line so a hidden stretch
