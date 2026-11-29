@@ -4,6 +4,11 @@ on:
   push:
     branches: [sigg-hide-v2]
   workflow_dispatch:
+    inputs:
+      sigg-launcher-ref:
+        description: sigg_launcher ref to build
+        default: hide-show-test
+        type: string
 
 permissions:
   contents: write
@@ -11,18 +16,18 @@ permissions:
 jobs:
   build-aarch64-pi:
     runs-on: ubuntu-24.04-arm
-    container:
-      image: debian:trixie
     timeout-minutes: 120
     env:
       DEBIAN_FRONTEND: noninteractive
+      EMB_NON_INTERACTIVE: '1'
+      FLUTTER_VERSION: '3.47.7'
+      BUILD_MODE: release
+      LAUNCHER_ARGS: '--fullscreen'
+      TARGET: rpi4-trixie
+      CPU: cortex-a72
+      SIGG_LAUNCHER_REPO: https://github.com/luizfern12/sigg-launcher.git
+      SIGG_LAUNCHER_REF: ${{ inputs.sigg-launcher-ref || 'hide-show-test' }}
     steps:
-      - name: Install git for checkout
-        run: |
-          set -euxo pipefail
-          apt-get update -y
-          apt-get install -y --no-install-recommends ca-certificates git
-
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -30,71 +35,101 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          set -euxo pipefail
-          apt-get update -y
-          apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config python3 \
-            binutils file curl xz-utils \
-            libwayland-dev wayland-protocols libxkbcommon-dev \
-            mesa-common-dev libegl1-mesa-dev libgles2-mesa-dev \
-            libdrm-dev libgbm-dev libinput-dev libudev-dev libseat-dev \
-            libpugixml-dev libglib2.0-dev libcurl4-openssl-dev libssl-dev \
-            libsystemd-dev libffi-dev zlib1g-dev
+          set -euo pipefail
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build meson pkg-config \
+            libpugixml-dev libsystemd-dev packagekit libwayland-bin \
+            xz-utils rsync unzip fdisk e2fsprogs hwdata \
+            binutils file curl git gh
 
-      - name: Mark git safe
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: Configure (fresh)
+      - name: Clone sources and prepare manifest
         run: |
-          set -euxo pipefail
+          set -euo pipefail
+          B="$RUNNER_TEMP/embedded-build"
+          mkdir -p "$B"
+          git clone --depth 1 https://github.com/toyota-connected/emb_cli.git "$B/emb_cli"
+          git clone --depth 1 "$GITHUB_WORKSPACE" "$B/ivi-homescreen"
+          git -C "$B/ivi-homescreen" submodule update --init --recursive --depth 1
+          git clone --depth 1 --recurse-submodules --shallow-submodules \
+            https://github.com/toyota-connected/ivi-homescreen-plugins.git "$B/ivi-homescreen-plugins"
+          git clone --depth 1 --branch "$SIGG_LAUNCHER_REF" "$SIGG_LAUNCHER_REPO" "$B/sigg_launcher"
+          M="$B/ivi-homescreen/$TARGET.emb.yaml"
+          cp "$B/emb_cli/examples/cross/all-backends.emb.yaml" "$M"
+          python3 - "$M" <<'PY'
+          import os,sys
+          from pathlib import Path
+          path=Path(sys.argv[1]); content=path.read_text()
+          needle="  backends:\n"
+          assert content.count(needle)==1
+          target=os.environ["TARGET"]; cpu=os.environ["CPU"]
+          block=f"""  targets:
+              {target}:
+                extends: {target}
+                cpu_flags: [-mcpu={cpu}]
+                defines:
+                  DISABLE_PLUGINS: 'OFF'
+                  PLUGINS_DIR: '../ivi-homescreen-plugins/plugins'
+                  BUILD_PLUGIN_GAMEPADS_LINUX: 'ON'
+                sysroot:
+                  dev_packages:
+                    - libsdl3-dev
+                backends:
+                  wayland-egl:
+                    BUILD_BACKEND_WAYLAND_EGL: 'ON'
+                    BUILD_BACKEND_WAYLAND_VULKAN: 'OFF'
+          """
+          path.write_text(content.replace(needle, block+needle, 1))
+          PY
+
+      - name: Build native Wayland C++ scanner
+        run: |
+          set -euo pipefail
+          S="$RUNNER_TEMP/embedded-build/ivi-homescreen/third_party/wayland-cxx-scanner"
+          I="$RUNNER_TEMP/wayland-cxx-host"
+          cmake -S "$S" -B "$RUNNER_TEMP/wayland-cxx-host-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$I" \
+            -DWAYLAND_CXX_SCANNER_TOOL_ONLY=ON -DWAYLAND_CXX_SCANNER_INSTALL_TOOL=ON
+          cmake --build "$RUNNER_TEMP/wayland-cxx-host-build" --parallel "$(nproc)"
+          cmake --install "$RUNNER_TEMP/wayland-cxx-host-build"
+          echo "$I/bin" >> "$GITHUB_PATH"
+
+      - name: Cross-build embedder, plugins and Flutter app
+        working-directory: ${{ runner.temp }}/embedded-build/emb_cli
+        run: |
+          set -euo pipefail
+          eval "$(./bootstrap.sh --shellenv)"
+          WS="$RUNNER_TEMP/flutter-workspace"
+          emb flutter --workspace "$WS" --flutter-version "$FLUTTER_VERSION"
+          source "$WS/setup_env.sh"
+          emb -v cross "$RUNNER_TEMP/embedded-build/ivi-homescreen/$TARGET.emb.yaml" \
+            --workspace "$WS" --target "$TARGET" --backend wayland-egl \
+            --app "$RUNNER_TEMP/embedded-build/sigg_launcher" \
+            --mode "$BUILD_MODE" --build
+
+      - name: Verify and package
+        run: |
+          set -euo pipefail
           SHORT_SHA="$(git rev-parse --short HEAD)"
-          DESCRIBE="$(git describe --always --dirty)"
           echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
-          echo "DESCRIBE=$DESCRIBE" >> "$GITHUB_ENV"
-          echo "git rev-parse --short HEAD: $SHORT_SHA"
-          echo "git describe --always --dirty: $DESCRIBE"
-          rm -rf build-ci-aarch64
-          cmake -S . -B build-ci-aarch64 -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_BACKEND_WAYLAND_EGL=ON \
-            -DBUILD_BACKEND_WAYLAND_VULKAN=OFF \
-            -DBUILD_BACKEND_DRM_KMS_EGL=OFF \
-            -DBUILD_BACKEND_DRM_KMS_VULKAN=OFF \
-            -DBUILD_BACKEND_SOFTWARE=OFF \
-            -DBUILD_UNIT_TESTS=OFF \
-            -DBUILD_WATCHDOG=ON \
-            -DENABLE_LTO=OFF \
-            -DCMAKE_INSTALL_PREFIX=/usr/local
-
-      - name: Build homescreen
-        run: |
-          set -euxo pipefail
-          ninja -C build-ci-aarch64 homescreen -j"$(nproc)"
-
-      - name: Verify embedded build identity and gate markers
-        run: |
-          set -euxo pipefail
-          BIN=build-ci-aarch64/shell/homescreen
-          test -x "$BIN"
-          echo "== [Build] lines =="
-          strings "$BIN" | grep -E '\[Build\]' | head -5 || true
-          echo "== gate marker count =="
-          COUNT="$(strings "$BIN" | grep -cE 'gate-only|gate_skipped|HideMark|\[Build\]|gate_timed_out' || true)"
-          echo "COUNT=$COUNT"
-          test "$COUNT" -gt 0
-          echo "== sha check =="
-          strings "$BIN" | grep -F "$SHORT_SHA" | head -5
-          strings "$BIN" | grep -F "$SHORT_SHA" >/dev/null
-
-      - name: Package
-        run: |
-          set -euxo pipefail
+          HOMESCREEN="$(find "$RUNNER_TEMP/flutter-workspace/.config/flutter_workspace" \
+            -type f -path '*/runnable/homescreen' -print -quit)"
+          test -n "$HOMESCREEN"
+          RUNNABLE_DIR="$(dirname "$HOMESCREEN")"
+          strings "$HOMESCREEN" | grep -c 'sigg_launcher/window' | grep -v '^0$'
+          strings "$HOMESCREEN" | grep -c 'xyz.luan/gamepads' | grep -v '^0$'
+          strings "$HOMESCREEN" | grep -F "$SHORT_SHA" | head -5
+          cat > "$RUNNABLE_DIR/run.sh" <<EOF
+          #!/bin/sh
+          HERE="\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)"
+          exec "\$HERE/homescreen" -b "\$HERE" $LAUNCHER_ARGS "\$@"
+          EOF
+          chmod +x "$RUNNABLE_DIR/run.sh"
           OUT="ivi-step2-${SHORT_SHA}.tar.gz"
-          SHA="${OUT}.sha256"
-          tar -czf "$OUT" -C build-ci-aarch64/shell homescreen -C lib libihs_shared.so libihs_shared.so.1 libihs_shared.so.1.0.0
-          sha256sum "$OUT" | tee "$SHA"
+          tar -C "$RUNNABLE_DIR" -czf "$OUT" .
+          sha256sum "$OUT" | tee "${OUT}.sha256"
           echo "ART_TAR=$OUT" >> "$GITHUB_ENV"
-          echo "ART_SHA=$SHA" >> "$GITHUB_ENV"
+          echo "ART_SHA=${OUT}.sha256" >> "$GITHUB_ENV"
           echo "TAG=sigg-${SHORT_SHA}" >> "$GITHUB_ENV"
 
       - name: Upload artifact
@@ -107,32 +142,17 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Install GitHub CLI
-        run: |
-          set -euxo pipefail
-          apt-get update -y
-          apt-get install -y --no-install-recommends gh || {
-            curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-              -o /usr/share/keyrings/githubcli-archive-keyring.gpg
-            chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg
-            echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
-              > /etc/apt/sources.list.d/github-cli.list
-            apt-get update -y
-            apt-get install -y --no-install-recommends gh
-          }
-
       - name: Create prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euxo pipefail
+          set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ART_TAR" "$ART_SHA" --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TAG" "$ART_TAR" "$ART_SHA" \
-              --repo "$GITHUB_REPOSITORY" \
-              --prerelease \
+              --repo "$GITHUB_REPOSITORY" --prerelease \
               --title "sigg step2 ${SHORT_SHA}" \
-              --notes "Automated Step 2 aarch64 Pi binary for ${SHORT_SHA} (${DESCRIBE})."
+              --notes "Automated aarch64 Pi bundle (homescreen+plugins+sigg_launcher ${SIGG_LAUNCHER_REF}) for ${SHORT_SHA}."
           fi
